@@ -4,9 +4,18 @@ import pytest
 from simulator.db import apply_schema
 
 EXPECTED_TABLES = {
-    "kingdoms", "players", "sessions", "payments", "ad_views", "game_events",
-    "player_segments", "vip_history", "player_messages", "partner_inbox",
-    "store_reviews", "automation_log",
+    "kingdoms",
+    "players",
+    "sessions",
+    "payments",
+    "ad_views",
+    "game_events",
+    "player_segments",
+    "vip_history",
+    "player_messages",
+    "partner_inbox",
+    "store_reviews",
+    "automation_log",
 }
 
 

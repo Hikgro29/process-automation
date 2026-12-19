@@ -4,7 +4,9 @@ import pytest
 
 from simulator.backfill import run
 
-SMALL = dict(end_date=date(2026, 12, 18), days=20, target_players=600, seed=1, capacity=250)
+SMALL = dict(
+    end_date=date(2026, 12, 18), days=20, target_players=600, seed=1, capacity=250
+)
 
 
 def count(conn, table: str) -> int:
@@ -18,7 +20,10 @@ def test_backfill_writes_the_whole_history(conn):
     assert count(conn, "payments") == len(history.payments)
     assert count(conn, "ad_views") == len(history.ad_views)
     assert count(conn, "game_events") == len(history.events)
-    statuses = [row[0] for row in conn.execute("SELECT status FROM kingdoms ORDER BY id").fetchall()]
+    statuses = [
+        row[0]
+        for row in conn.execute("SELECT status FROM kingdoms ORDER BY id").fetchall()
+    ]
     assert statuses == ["full"] * (len(statuses) - 1) + ["open"]
 
 

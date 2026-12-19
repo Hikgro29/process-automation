@@ -2,6 +2,7 @@
 
 Usage: python -m simulator.stats
 """
+
 from __future__ import annotations
 
 from simulator import config as cfg
@@ -38,8 +39,14 @@ def retention(conn, n: int) -> float | None:
 
 def collect_stats(conn) -> dict:
     kingdoms = [
-        {"id": row[0], "name": row[1], "status": row[2], "capacity": row[3], "players": row[4],
-         "fill_pct": round(100.0 * row[4] / row[3], 1)}
+        {
+            "id": row[0],
+            "name": row[1],
+            "status": row[2],
+            "capacity": row[3],
+            "players": row[4],
+            "fill_pct": round(100.0 * row[4] / row[3], 1),
+        }
         for row in conn.execute(KINGDOMS_SQL).fetchall()
     ]
     players_total = conn.execute("SELECT count(*) FROM players").fetchone()[0]
@@ -50,7 +57,9 @@ def collect_stats(conn) -> dict:
         "SELECT coalesce(sum(amount_gross), 0), coalesce(sum(amount_net), 0) "
         "FROM payments WHERE status = 'success'"
     ).fetchone()
-    ad_revenue = conn.execute("SELECT coalesce(sum(revenue), 0) FROM ad_views").fetchone()[0]
+    ad_revenue = conn.execute(
+        "SELECT coalesce(sum(revenue), 0) FROM ad_views"
+    ).fetchone()[0]
     dau = conn.execute(
         "SELECT started_at::date AS day, count(DISTINCT player_id) "
         "FROM sessions GROUP BY 1 ORDER BY 1 DESC LIMIT 7"
@@ -60,8 +69,14 @@ def collect_stats(conn) -> dict:
         "kingdoms": kingdoms,
         "players_total": players_total,
         "payers": payers,
-        "payer_share_pct": round(100.0 * payers / players_total, 1) if players_total else 0.0,
-        "retention_pct": {"d1": retention(conn, 1), "d7": retention(conn, 7), "d30": retention(conn, 30)},
+        "payer_share_pct": round(100.0 * payers / players_total, 1)
+        if players_total
+        else 0.0,
+        "retention_pct": {
+            "d1": retention(conn, 1),
+            "d7": retention(conn, 7),
+            "d30": retention(conn, 30),
+        },
         "revenue_gross": gross,
         "revenue_net": net,
         "ad_revenue": ad_revenue,

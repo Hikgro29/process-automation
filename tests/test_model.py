@@ -21,11 +21,14 @@ def retention(history, n: int) -> float:
     for session in history.sessions:
         days_played[session.player_id].add(session.started_at.date())
     cohort = [
-        p for p in history.players
+        p
+        for p in history.players
         if p.registered_at.date() + timedelta(days=n) <= history.end_date
     ]
     returned = sum(
-        1 for p in cohort if p.registered_at.date() + timedelta(days=n) in days_played[p.id]
+        1
+        for p in cohort
+        if p.registered_at.date() + timedelta(days=n) in days_played[p.id]
     )
     return returned / len(cohort)
 
@@ -78,7 +81,9 @@ def test_payments_are_consistent(history):
     net_share = Decimal(1) - Decimal(str(cfg.STORE_COMMISSION))
     for payment in history.payments:
         player = players[payment.player_id]
-        assert payment.store == ("app_store" if player.platform == "ios" else "google_play")
+        assert payment.store == (
+            "app_store" if player.platform == "ios" else "google_play"
+        )
         assert payment.amount_gross == Decimal(cfg.PACKS[payment.pack])
         assert payment.amount_net == (payment.amount_gross * net_share).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -108,12 +113,17 @@ def test_player_attributes_are_consistent(history):
 def test_first_session_is_the_registration_moment(history):
     first = {}
     for session in history.sessions:
-        if session.player_id not in first or session.started_at < first[session.player_id]:
+        if (
+            session.player_id not in first
+            or session.started_at < first[session.player_id]
+        ):
             first[session.player_id] = session.started_at
     for player in history.players:
         assert first[player.id] == player.registered_at
 
 
 def test_tutorial_funnel_drops_off(history):
-    completed = {e.player_id for e in history.events if e.event_type == "tutorial_completed"}
+    completed = {
+        e.player_id for e in history.events if e.event_type == "tutorial_completed"
+    }
     assert 0.55 <= len(completed) / len(history.players) <= 0.75

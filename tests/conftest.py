@@ -1,4 +1,5 @@
 """Every test gets its own empty database on the project PostgreSQL (port 5433)."""
+
 import os
 import uuid
 

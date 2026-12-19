@@ -3,6 +3,7 @@
 All randomness comes from one random.Random(seed): the same seed always gives
 the same history, so the history can be checked by tests.
 """
+
 from __future__ import annotations
 
 import math
@@ -114,7 +115,9 @@ def poisson(rng: random.Random, mean: float) -> int:
         count += 1
 
 
-def daily_install_counts(rng: random.Random, start: date, days: int, target: int) -> list[int]:
+def daily_install_counts(
+    rng: random.Random, start: date, days: int, target: int
+) -> list[int]:
     factors = [
         cfg.WEEKEND_UPLIFT if (start + timedelta(days=d)).weekday() >= 5 else 1.0
         for d in range(days)
@@ -132,7 +135,9 @@ def app_version_for(day_index: int) -> str:
     return version
 
 
-def random_moment(rng: random.Random, day: date, not_before: datetime | None = None) -> datetime:
+def random_moment(
+    rng: random.Random, day: date, not_before: datetime | None = None
+) -> datetime:
     """A random moment of the day between 06:00 and 23:59 UTC, never before not_before."""
     earliest = datetime.combine(day, time(6, 0), UTC)
     latest = datetime.combine(day, time(23, 59), UTC)
@@ -167,8 +172,13 @@ def transaction_id(rng: random.Random, store: str, used: set[str]) -> str:
             return candidate
 
 
-def make_player(rng: random.Random, player_id: int, registered_at: datetime,
-                kingdom_id: int, day_index: int) -> Player:
+def make_player(
+    rng: random.Random,
+    player_id: int,
+    registered_at: datetime,
+    kingdom_id: int,
+    day_index: int,
+) -> Player:
     language = weighted_choice(rng, cfg.LANGUAGES)
     country = weighted_choice(rng, cfg.COUNTRIES[language])
     platform = weighted_choice(rng, cfg.PLATFORMS)
@@ -190,8 +200,14 @@ def make_player(rng: random.Random, player_id: int, registered_at: datetime,
     )
 
 
-def simulate_activity(rng: random.Random, player: Player, day_index: int,
-                      start_date: date, end_date: date, used_ids: set[str]) -> Activity:
+def simulate_activity(
+    rng: random.Random,
+    player: Player,
+    day_index: int,
+    start_date: date,
+    end_date: date,
+    used_ids: set[str],
+) -> Activity:
     buckets = cfg.LIFETIME_BUCKETS
     _, min_days, max_days, payer_probability = rng.choices(
         buckets, weights=[bucket[0] for bucket in buckets], k=1
@@ -218,8 +234,12 @@ def simulate_activity(rng: random.Random, player: Player, day_index: int,
         if day == install_day:
             starts[0] = player.registered_at
         for started_at in starts:
-            seconds = rng.lognormvariate(math.log(cfg.SESSION_MEDIAN_S), cfg.SESSION_SIGMA)
-            sessions.append(Session(player.id, started_at, int(min(max(seconds, low_s), high_s))))
+            seconds = rng.lognormvariate(
+                math.log(cfg.SESSION_MEDIAN_S), cfg.SESSION_SIGMA
+            )
+            sessions.append(
+                Session(player.id, started_at, int(min(max(seconds, low_s), high_s)))
+            )
 
     # Game events: tutorial on the install day, castle levels and alliances later.
     events: list[GameEvent] = []
@@ -230,31 +250,43 @@ def simulate_activity(rng: random.Random, player: Player, day_index: int,
         step_time += timedelta(seconds=rng.randint(20, 90))
         events.append(GameEvent(player.id, step_time, "tutorial_step", {"step": step}))
     else:
-        events.append(GameEvent(player.id, step_time + timedelta(seconds=5), "tutorial_completed"))
+        events.append(
+            GameEvent(player.id, step_time + timedelta(seconds=5), "tutorial_completed")
+        )
 
     level, joined = 1, False
     for number, day in enumerate(active_days[1:], start=2):
-        first_session = min(s.started_at for s in sessions if s.started_at.date() == day)
+        first_session = min(
+            s.started_at for s in sessions if s.started_at.date() == day
+        )
         moment = first_session + timedelta(minutes=1)
         if level < cfg.MAX_CASTLE_LEVEL and rng.random() < cfg.LEVEL_UP_PROBABILITY:
             level += 1
-            events.append(GameEvent(player.id, moment, "castle_level_up", {"level": level}))
+            events.append(
+                GameEvent(player.id, moment, "castle_level_up", {"level": level})
+            )
         if not joined and number >= 3 and rng.random() < cfg.ALLIANCE_JOIN_PROBABILITY:
             joined = True
-            events.append(GameEvent(player.id, moment + timedelta(minutes=1), "alliance_joined"))
+            events.append(
+                GameEvent(player.id, moment + timedelta(minutes=1), "alliance_joined")
+            )
 
     # Payments: the first purchase happens within the first three active days.
     payments: list[Payment] = []
     is_payer = rng.random() < payer_probability
     if is_payer:
         types = cfg.SPENDER_TYPES
-        _, min_buys, max_buys, packs = rng.choices(types, weights=[t[0] for t in types], k=1)[0]
+        _, min_buys, max_buys, packs = rng.choices(
+            types, weights=[t[0] for t in types], k=1
+        )[0]
         buys = min(rng.randint(min_buys, max_buys), len(sessions))
         early = [s for s in sessions if s.started_at.date() in active_days[:3]]
         chosen = [rng.choice(early)] + [rng.choice(sessions) for _ in range(buys - 1)]
         store = "app_store" if player.platform == "ios" else "google_play"
         for session in sorted(chosen, key=lambda s: s.started_at):
-            paid_at = session.started_at + timedelta(seconds=rng.randint(10, session.duration_s))
+            paid_at = session.started_at + timedelta(
+                seconds=rng.randint(10, session.duration_s)
+            )
             pack = rng.choice(packs)
             gross = money(cfg.PACKS[pack])
             status = weighted_choice(rng, cfg.PAYMENT_STATUSES)
@@ -263,10 +295,19 @@ def simulate_activity(rng: random.Random, player: Player, day_index: int,
                 delivered_at = paid_at + timedelta(seconds=rng.randint(1, 5))
                 if status == "success" and rng.random() < cfg.UNDELIVERED_SHARE:
                     delivered_at = None
-            payments.append(Payment(
-                player.id, paid_at, pack, gross, net_amount(gross), store,
-                transaction_id(rng, store, used_ids), status, delivered_at,
-            ))
+            payments.append(
+                Payment(
+                    player.id,
+                    paid_at,
+                    pack,
+                    gross,
+                    net_amount(gross),
+                    store,
+                    transaction_id(rng, store, used_ids),
+                    status,
+                    delivered_at,
+                )
+            )
 
     # Rewarded ads: payers watch fewer of them.
     ad_views: list[AdView] = []
@@ -274,22 +315,32 @@ def simulate_activity(rng: random.Random, player: Player, day_index: int,
     low_rev, high_rev = cfg.AD_REVENUE_RANGE
     for session in sessions:
         if rng.random() < probability:
-            viewed_at = session.started_at + timedelta(seconds=rng.randint(5, session.duration_s))
+            viewed_at = session.started_at + timedelta(
+                seconds=rng.randint(5, session.duration_s)
+            )
             revenue = Decimal(str(round(rng.uniform(low_rev, high_rev), 4)))
             ad_views.append(AdView(player.id, viewed_at, revenue))
 
     last_day_index = (active_days[-1] - start_date).days
-    return Activity(sessions, payments, ad_views, events, app_version_for(last_day_index))
+    return Activity(
+        sessions, payments, ad_views, events, app_version_for(last_day_index)
+    )
 
 
-def generate_history(end_date: date, days: int = cfg.HISTORY_DAYS,
-                     target_players: int = cfg.TARGET_PLAYERS, seed: int = 42,
-                     capacity: int = cfg.KINGDOM_CAPACITY) -> History:
+def generate_history(
+    end_date: date,
+    days: int = cfg.HISTORY_DAYS,
+    target_players: int = cfg.TARGET_PLAYERS,
+    seed: int = 42,
+    capacity: int = cfg.KINGDOM_CAPACITY,
+) -> History:
     rng = random.Random(seed)
     start_date = end_date - timedelta(days=days - 1)
 
     registrations = []
-    for day_index, count in enumerate(daily_install_counts(rng, start_date, days, target_players)):
+    for day_index, count in enumerate(
+        daily_install_counts(rng, start_date, days, target_players)
+    ):
         day = start_date + timedelta(days=day_index)
         registrations += [(random_moment(rng, day), day_index) for _ in range(count)]
     registrations.sort(key=lambda item: item[0])
@@ -303,13 +354,22 @@ def generate_history(end_date: date, days: int = cfg.HISTORY_DAYS,
     used_ids: set[str] = set()
 
     for index, (registered_at, day_index) in enumerate(registrations):
-        kingdom_id = index // capacity + 1   # new players fill one kingdom after another
+        kingdom_id = index // capacity + 1  # new players fill one kingdom after another
         if kingdom_id > len(kingdoms):
-            opened_at = (datetime.combine(start_date, time(0, 0), UTC)
-                         if kingdom_id == 1 else registered_at)
-            kingdoms.append(Kingdom(kingdom_id, f"Kingdom {kingdom_id}", capacity, "open", opened_at))
+            opened_at = (
+                datetime.combine(start_date, time(0, 0), UTC)
+                if kingdom_id == 1
+                else registered_at
+            )
+            kingdoms.append(
+                Kingdom(
+                    kingdom_id, f"Kingdom {kingdom_id}", capacity, "open", opened_at
+                )
+            )
         player = make_player(rng, index + 1, registered_at, kingdom_id, day_index)
-        activity = simulate_activity(rng, player, day_index, start_date, end_date, used_ids)
+        activity = simulate_activity(
+            rng, player, day_index, start_date, end_date, used_ids
+        )
         player.app_version = activity.app_version
         players.append(player)
         sessions += activity.sessions
@@ -321,4 +381,6 @@ def generate_history(end_date: date, days: int = cfg.HISTORY_DAYS,
     for kingdom in kingdoms:
         kingdom.status = "full" if counts[kingdom.id] >= kingdom.capacity else "open"
 
-    return History(start_date, end_date, kingdoms, players, sessions, payments, ad_views, events)
+    return History(
+        start_date, end_date, kingdoms, players, sessions, payments, ad_views, events
+    )
