@@ -65,6 +65,18 @@
         ]
       ]
     },
+    "Private chat?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has text?",
+            "type": "main"
+          }
+        ],
+        []
+      ]
+    },
     "Save": {
       "main": [
         [
@@ -81,7 +93,7 @@
         [
           {
             "index": 0,
-            "node": "Has text?",
+            "node": "Private chat?",
             "type": "main"
           }
         ]
@@ -137,6 +149,39 @@
       "webhookId": "920d78c3-7f23-4c06-802d-3f7fecf87cad"
     },
     {
+      "id": "603ffc04-30ae-4e2a-9508-65867ea3c9d4",
+      "name": "Private chat?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "1cbfe1e8-7270-4865-8d02-f1a9acfa9fb8",
+              "leftValue": "={{ $json.message.chat.type }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "private"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
       "id": "032e30e9-d7ed-4d2d-a6c6-9ed7ac3227ea",
       "name": "Has text?",
       "parameters": {
@@ -164,7 +209,7 @@
         "options": {}
       },
       "position": [
-        220,
+        440,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -190,7 +235,7 @@
         "text": "Please send your application as text."
       },
       "position": [
-        440,
+        660,
         200
       ],
       "retryOnFail": true,
@@ -226,7 +271,7 @@
         "options": {}
       },
       "position": [
-        440,
+        660,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -252,7 +297,7 @@
         "text": "Hi! This is the Clockwork Kingdoms partnership bot. Tell us about your channel: link, audience size, audience language and country, and what you propose. / Привет! Расскажите о канале: ссылка, аудитория, её язык и страна, что предлагаете. / Salut! Spune-ne despre canal: link, audiență, limba și țara ei și ce propui."
       },
       "position": [
-        660,
+        880,
         -160
       ],
       "retryOnFail": true,
@@ -280,7 +325,7 @@
         "query": "WITH new_row AS (\n  INSERT INTO partner_inbox (channel, external_id, raw_text, form_fields, received_at)\n  VALUES ('telegram', $1, $2, $3::jsonb, to_timestamp($4))\n  ON CONFLICT (channel, external_id) DO NOTHING\n  RETURNING id\n)\nSELECT coalesce((SELECT id FROM new_row),\n                (SELECT id FROM partner_inbox WHERE channel = 'telegram' AND external_id = $1)) AS inbox_id,\n       NOT EXISTS (SELECT 1 FROM new_row) AS duplicate"
       },
       "position": [
-        660,
+        880,
         100
       ],
       "retryOnFail": true,
@@ -316,7 +361,7 @@
         "options": {}
       },
       "position": [
-        880,
+        1100,
         100
       ],
       "type": "n8n-nodes-base.if",
@@ -340,7 +385,7 @@
         "query": "SELECT detect_language($1) AS lang"
       },
       "position": [
-        1100,
+        1320,
         0
       ],
       "retryOnFail": true,
@@ -368,7 +413,7 @@
         "text": "={{ $json.lang === 'ru' ? 'Спасибо! Заявка получена, менеджер свяжется с вами.' : $json.lang === 'ro' ? 'Mulțumim! Am primit cererea, un manager vă va contacta.' : 'Thank you! Your application is received; a manager will contact you.' }}"
       },
       "position": [
-        1320,
+        1540,
         0
       ],
       "retryOnFail": true,
@@ -399,7 +444,7 @@
         }
       },
       "position": [
-        1540,
+        1760,
         0
       ],
       "type": "n8n-nodes-base.executeWorkflow",
@@ -423,7 +468,7 @@
         "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
       },
       "position": [
-        1760,
+        1980,
         100
       ],
       "retryOnFail": true,
