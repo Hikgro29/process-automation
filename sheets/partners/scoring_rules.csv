@@ -1,0 +1,9 @@
+Rule,Field,Operator,Value,Points
+Big audience,audience_size,>=,50000,30
+Mid audience,audience_size,between,10000..49999,15
+Small audience,audience_size,<,1000,-10
+Game language,audience_language,in,"ru, ro, en",20
+Outside markets,audience_country,not_in,"MD, RO, KZ, UZ, GB, US, DE, PL",-20
+Video platform,platform,in,"youtube, twitch",10
+hot,category,>=,60,
+warm,category,>=,30,
