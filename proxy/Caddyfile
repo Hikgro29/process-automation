@@ -1,0 +1,11 @@
+# The tunnel makes this proxy reachable from the internet. Only n8n production
+# webhooks (/webhook/...) go through: the n8n editor, its REST API and test
+# webhooks get 404 and stay on this computer.
+:8080 {
+	handle /webhook/* {
+		reverse_proxy n8n:5678
+	}
+	handle {
+		respond 404
+	}
+}

@@ -29,11 +29,38 @@ services:
       N8N_SECURE_COOKIE: "false"
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_PERSONALIZATION_ENABLED: "false"
+      # Public address of the webhooks: the tunnel. `make tunnel` writes it into .env.
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL}
+      # The editor stays local. Without this n8n would build editor links, such as
+      # links to executions, from the tunnel address, where the proxy answers 404.
+      N8N_EDITOR_BASE_URL: http://localhost:5678
+      # One proxy (Caddy) stands between the tunnel and n8n.
+      N8N_PROXY_HOPS: "1"
     volumes:
       - n8ndata:/home/node/.n8n
+      - ./workflows:/workflows:ro   # workflow files for `make n8n-deploy`
     depends_on:
       postgres:
         condition: service_healthy
+
+  # The proxy and the tunnel start only with `make tunnel` (profile "tunnel"):
+  # the core never needs the internet, and nothing is public unless asked for.
+  # The proxy lets through only /webhook/* from the tunnel to n8n (proxy/Caddyfile).
+  webhook-proxy:
+    image: caddy:2.11.9-alpine
+    profiles: [tunnel]
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - n8n
+
+  # Cloudflare quick tunnel: a temporary public https address, no account needed.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate --url http://webhook-proxy:8080
+    depends_on:
+      - webhook-proxy
 
 volumes:
   pgdata:

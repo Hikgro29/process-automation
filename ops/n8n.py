@@ -1,0 +1,368 @@
+"""n8n as code: setup, deploy, export and the Telegram chat id.
+
+Usage:
+    python -m ops.n8n setup              # n8n_app password, app_settings, credentials
+    python -m ops.n8n deploy             # import workflows/*.json and publish them
+    python -m ops.n8n export             # editor changes back into workflows/
+    python -m ops.n8n telegram-chat-id   # chats that wrote to the studio bot
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import psycopg
+from psycopg import errors, sql
+
+from ops.env import ENV_PATH, ROOT, read_env
+
+WORKFLOWS_DIR = ROOT / "workflows"
+# n8n on this computer. N8N_URL points the commands at another copy of the stack.
+N8N_URL = os.environ.get("N8N_URL", "http://localhost:5678")
+# Files copied in with `docker compose cp` belong to your own user. In /home/node,
+# unlike /tmp, the n8n user can still delete them.
+CONTAINER_CREDENTIALS = "/home/node/ck-credentials.json"
+CONTAINER_EXPORT = "/home/node/ck-export"
+
+# Workflow id -> file in workflows/. Fixed ids let deploy and export always match
+# the same workflow. Like the ids n8n makes itself, they are 16 letters and digits.
+WORKFLOW_FILES = {
+    "ckPartnersIntkWh": "partners-intake-webhook.json",
+    "ckPartnersIntkTg": "partners-intake-telegram.json",
+    "ckPartnersDsptch": "partners-dispatch.json",
+    "ckPartnersProcss": "partners-process.json",
+    "ckPartnersDeadln": "partners-control.json",
+    "ckPartnersDigest": "partners-digest.json",
+    "ckPartnersResult": "partners-results.json",
+    "ckSystemErrAlert": "system-error-alert.json",
+}
+# Top-level fields that n8n rewrites on every save, import or publish, or that
+# describe this n8n instance (owner, project, trigger state), not the workflow.
+# Pinned test data goes too: it may hold real Telegram messages.
+VOLATILE_FIELDS = {
+    "createdAt",
+    "updatedAt",
+    "versionId",
+    "activeVersionId",
+    "versionCounter",
+    "versionMetadata",
+    "active",
+    "triggerCount",
+    "shared",
+    "staticData",
+    "pinData",
+}
+# n8n refuses a workflow file without nodes or connections, even empty ones.
+REQUIRED_FIELDS = {"id", "name", "nodes", "connections"}
+
+SETTING_SQL = """
+INSERT INTO app_settings (key, value) VALUES (%s, %s)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+"""
+
+TELEGRAM_WEBHOOK_IS_SET = """Telegram answered 409 Conflict: the bot has a webhook, and
+while it is set Telegram does not hand out messages through getUpdates. The webhook
+belongs to the published workflow "Partners · Intake (Telegram)". Unpublish it:
+    docker compose exec n8n n8n unpublish:workflow --id=ckPartnersIntkTg
+then run this command again, and make n8n-deploy to publish the workflow back."""
+
+
+def run(*command: str, capture: bool = False) -> str:
+    """Run a command in the project folder; stop with its output if it fails."""
+    result = subprocess.run(command, cwd=ROOT, capture_output=capture, text=True)
+    if result.returncode != 0:
+        if capture:
+            sys.stderr.write(result.stdout + result.stderr)
+        raise SystemExit(f"Failed: {' '.join(command)}")
+    return result.stdout if capture else ""
+
+
+def compose(*args: str, capture: bool = False) -> str:
+    return run("docker", "compose", *args, capture=capture)
+
+
+def n8n_cli(*args: str) -> None:
+    """Run an n8n CLI command in the container and show its messages."""
+    output = compose("exec", "-T", "n8n", "n8n", *args, capture=True)
+    for line in output.splitlines():
+        if line.strip() and not line.startswith("[license SDK]"):
+            print(f"  n8n: {line}")
+
+
+def wait_for_n8n(timeout_s: int = 120) -> None:
+    """Wait for /healthz/readiness: the database is connected and migrated.
+
+    Plain /healthz answers a few seconds earlier, while webhooks still give 404.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            with urllib.request.urlopen(f"{N8N_URL}/healthz/readiness", timeout=5):
+                return
+        except OSError:
+            if time.monotonic() > deadline:
+                raise SystemExit(
+                    f"n8n is not ready after {timeout_s} s. See: docker compose logs n8n"
+                ) from None
+            time.sleep(2)
+
+
+def require(env: dict[str, str], key: str) -> str:
+    """A value that must be set in .env; placeholders from .env.example do not count."""
+    value = env.get(key, "")
+    if not value or value.startswith("replace-with"):
+        raise SystemExit(f"Set {key} in .env first (see .env.example).")
+    return value
+
+
+def app_settings(env: dict[str, str]) -> dict[str, str]:
+    """Rows of the app_settings table: what workflows need besides secrets."""
+    return {
+        "partners_sheet_id": env.get("PARTNERS_SHEET_ID", ""),
+        "partners_applications_gid": env.get("PARTNERS_APPLICATIONS_GID", ""),
+        "telegram_team_chat_id": env.get("TELEGRAM_TEAM_CHAT_ID", ""),
+        "telegram_admin_chat_id": env.get("TELEGRAM_ADMIN_CHAT_ID", ""),
+        "ai_enabled": "true" if env.get("ANTHROPIC_API_KEY") else "false",
+    }
+
+
+def build_credentials(
+    env: dict[str, str], google_key: dict | None = None
+) -> list[dict]:
+    """n8n credentials made from .env values, with fixed ids and names.
+
+    The first two are always there; the others appear once their values exist.
+    n8n encrypts the plain `data` objects on import.
+    """
+    credentials = [
+        {
+            "id": "ckPostgresGame01",
+            "name": "Game database (n8n_app)",
+            "type": "postgres",
+            "data": {
+                "host": "postgres",
+                "port": 5432,
+                "database": env.get("POSTGRES_DB") or "game",
+                "user": "n8n_app",
+                "password": env["N8N_DB_PASSWORD"],
+                "ssl": "disable",
+            },
+        },
+        {
+            "id": "ckIntakeToken001",
+            "name": "Partner intake token",
+            "type": "httpHeaderAuth",
+            "data": {"name": "X-Intake-Token", "value": env["PARTNER_INTAKE_TOKEN"]},
+        },
+    ]
+    if env.get("TELEGRAM_BOT_TOKEN"):
+        credentials.append(
+            {
+                "id": "ckTelegramBot001",
+                "name": "Studio bot",
+                "type": "telegramApi",
+                "data": {
+                    "accessToken": env["TELEGRAM_BOT_TOKEN"],
+                    "baseUrl": "https://api.telegram.org",
+                },
+            }
+        )
+    if google_key:
+        credentials.append(
+            {
+                "id": "ckGoogleSheets01",
+                "name": "Google service account",
+                "type": "googleApi",
+                "data": {
+                    "email": google_key["client_email"],
+                    "privateKey": google_key["private_key"],
+                },
+            }
+        )
+    if env.get("ANTHROPIC_API_KEY"):
+        credentials.append(
+            {
+                "id": "ckAnthropicKey01",
+                "name": "Claude API key",
+                "type": "httpHeaderAuth",
+                "data": {"name": "x-api-key", "value": env["ANTHROPIC_API_KEY"]},
+            }
+        )
+    return credentials
+
+
+def read_google_key(env: dict[str, str]) -> dict | None:
+    """The JSON key of the Google service account, if its file exists."""
+    name = env.get("GOOGLE_SERVICE_ACCOUNT_FILE", "")
+    path = ROOT / name
+    if not name or not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def import_credentials(credentials: list[dict]) -> None:
+    """Copy a credentials file into the n8n container, import it, delete both copies."""
+    with tempfile.TemporaryDirectory() as folder:
+        local = Path(folder) / "credentials.json"
+        local.write_text(json.dumps(credentials), encoding="utf-8")
+        local.chmod(0o644)  # the n8n user in the container must be able to read it
+        compose("cp", str(local), f"n8n:{CONTAINER_CREDENTIALS}", capture=True)
+        try:
+            n8n_cli("import:credentials", f"--input={CONTAINER_CREDENTIALS}")
+        finally:
+            compose("exec", "-T", "n8n", "rm", "-f", CONTAINER_CREDENTIALS)
+
+
+def setup() -> None:
+    env = read_env(ENV_PATH)
+    password = require(env, "N8N_DB_PASSWORD")
+    require(env, "PARTNER_INTAKE_TOKEN")
+    settings = app_settings(env)
+    with psycopg.connect(require(env, "GAME_DATABASE_URL")) as conn:
+        try:
+            conn.execute(
+                sql.SQL("ALTER ROLE n8n_app WITH PASSWORD {}").format(
+                    sql.Literal(password)
+                )
+            )
+        except errors.UndefinedObject:
+            raise SystemExit(
+                "The n8n_app role does not exist yet. Run: make migrate"
+            ) from None
+        for key, value in settings.items():
+            conn.execute(SETTING_SQL, (key, value))
+    empty = [key for key, value in settings.items() if not value]
+    print("Database: n8n_app password set, app_settings written.")
+    if empty:
+        print(f"  empty settings: {', '.join(empty)}")
+    credentials = build_credentials(env, read_google_key(env))
+    import_credentials(credentials)
+    print(f"Credentials: {', '.join(item['name'] for item in credentials)}.")
+
+
+def deploy() -> None:
+    files = sorted(WORKFLOWS_DIR.glob("*.json"))
+    if not files:
+        raise SystemExit("No workflow files in workflows/.")
+    workflows = []
+    for path in files:
+        workflow = json.loads(path.read_text(encoding="utf-8"))
+        if WORKFLOW_FILES.get(workflow.get("id")) != path.name:
+            raise SystemExit(
+                f"{path.name}: its id must match WORKFLOW_FILES in ops/n8n.py."
+            )
+        workflows.append(workflow)
+    # Import puts the files in as new drafts and unpublishes these workflows.
+    n8n_cli("import:workflow", "--separate", "--input=/workflows")
+    for workflow in workflows:
+        n8n_cli("publish:workflow", f"--id={workflow['id']}")
+    print(
+        f"Published {len(workflows)} workflows. n8n switches to them within about 15 s."
+    )
+
+
+def normalize_workflow(workflow: dict) -> dict:
+    """A workflow as it is kept in git: no volatile fields, no empty defaults."""
+    clean = {
+        key: value for key, value in workflow.items() if key not in VOLATILE_FIELDS
+    }
+    if isinstance(clean.get("meta"), dict):
+        clean["meta"] = {k: v for k, v in clean["meta"].items() if k != "instanceId"}
+    return {
+        key: value
+        for key, value in clean.items()
+        if key in REQUIRED_FIELDS
+        or (value not in (None, "", [], {}) and value is not False)
+    }
+
+
+def workflow_json(workflow: dict) -> str:
+    """Stable text for git: sorted keys, two-space indent, newline at the end."""
+    return json.dumps(workflow, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def export() -> None:
+    compose("exec", "-T", "n8n", "rm", "-rf", CONTAINER_EXPORT)
+    n8n_cli("export:workflow", "--backup", f"--output={CONTAINER_EXPORT}/")
+    with tempfile.TemporaryDirectory() as folder:
+        compose("cp", f"n8n:{CONTAINER_EXPORT}/.", folder, capture=True)
+        compose("exec", "-T", "n8n", "rm", "-rf", CONTAINER_EXPORT)
+        for path in sorted(Path(folder).glob("*.json")):
+            workflow = json.loads(path.read_text(encoding="utf-8"))
+            file_name = WORKFLOW_FILES.get(workflow["id"])
+            if file_name is None:
+                print(
+                    f"Skipped {workflow['name']} ({workflow['id']}): not in WORKFLOW_FILES."
+                )
+                continue
+            text = workflow_json(normalize_workflow(workflow))
+            (WORKFLOWS_DIR / file_name).write_text(text, encoding="utf-8")
+            print(f"Exported workflows/{file_name}")
+
+
+def chats_from_updates(answer: dict) -> list[dict]:
+    """Chats seen in a Telegram getUpdates answer, each once: id, type and name."""
+    chats: dict[int, dict] = {}
+    for update in answer.get("result", []):
+        for kind in ("message", "edited_message", "channel_post", "my_chat_member"):
+            chat = update.get(kind, {}).get("chat")
+            if not chat:
+                continue
+            person = " ".join(
+                filter(None, (chat.get("first_name"), chat.get("last_name")))
+            )
+            name = chat.get("title") or person or chat.get("username", "")
+            chats[chat["id"]] = {
+                "id": chat["id"],
+                "type": chat.get("type", ""),
+                "name": name,
+            }
+    return list(chats.values())
+
+
+def telegram_chat_id() -> None:
+    token = require(read_env(ENV_PATH), "TELEGRAM_BOT_TOKEN")
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 409:
+            raise SystemExit(TELEGRAM_WEBHOOK_IS_SET) from None
+        raise SystemExit(
+            f"Telegram answered {error.code}: check TELEGRAM_BOT_TOKEN in .env."
+        ) from None
+    chats = chats_from_updates(answer)
+    if not chats:
+        print(
+            "No messages from the last 24 hours. Send /start to the bot and run again."
+        )
+    for chat in chats:
+        print(f"{chat['id']}\t{chat['type']}\t{chat['name']}")
+
+
+COMMANDS = {
+    "setup": setup,
+    "deploy": deploy,
+    "export": export,
+    "telegram-chat-id": telegram_chat_id,
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="n8n as code")
+    parser.add_argument("command", choices=COMMANDS)
+    COMMANDS[parser.parse_args(argv).command]()
+
+
+if __name__ == "__main__":
+    main()

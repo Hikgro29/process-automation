@@ -1,7 +1,8 @@
-.PHONY: up down venv test migrate backfill partners-history partners-csv stats psql
+.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id
 
 up: ; docker compose up -d
-down: ; docker compose down
+down: ; docker compose --profile tunnel down
+tunnel: ; .venv/bin/python -m ops.tunnel sync
 venv: ; python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
 test: ; .venv/bin/pytest -q
 migrate: ; .venv/bin/python -m simulator.migrate
@@ -10,3 +11,7 @@ partners-history: ; .venv/bin/python -m simulator.partner_history
 partners-csv: ; .venv/bin/python -m simulator.partner_history --csv build/partners/applications.csv
 stats: ; .venv/bin/python -m simulator.stats
 psql: ; docker compose exec postgres psql -U game -d game
+n8n-setup: ; .venv/bin/python -m ops.n8n setup
+n8n-deploy: ; .venv/bin/python -m ops.n8n deploy
+n8n-export: ; .venv/bin/python -m ops.n8n export
+telegram-chat-id: ; .venv/bin/python -m ops.n8n telegram-chat-id

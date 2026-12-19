@@ -1,0 +1,256 @@
+"""Pure helpers of the ops commands: no Docker, no network."""
+
+import json
+import re
+
+from ops.env import read_env, set_env_value
+from ops.n8n import (
+    WORKFLOW_FILES,
+    WORKFLOWS_DIR,
+    app_settings,
+    build_credentials,
+    chats_from_updates,
+    normalize_workflow,
+    workflow_json,
+)
+from ops.tunnel import find_tunnel_url
+
+ENV = {
+    "POSTGRES_DB": "game",
+    "N8N_DB_PASSWORD": "db-secret",
+    "PARTNER_INTAKE_TOKEN": "intake-secret",
+}
+
+
+def test_set_env_value_replaces_the_line_and_keeps_the_rest(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "# Tunnel\nN8N_WEBHOOK_URL=https://old-a-b.trycloudflare.com/\nPOSTGRES_DB=game\n"
+    )
+    assert set_env_value(env, "N8N_WEBHOOK_URL", "https://new-c-d.trycloudflare.com/")
+    assert env.read_text() == (
+        "# Tunnel\nN8N_WEBHOOK_URL=https://new-c-d.trycloudflare.com/\nPOSTGRES_DB=game\n"
+    )
+
+
+def test_set_env_value_appends_a_missing_key(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_DB=game")  # no newline at the end
+    assert set_env_value(env, "N8N_WEBHOOK_URL", "https://a-b.trycloudflare.com/")
+    assert (
+        env.read_text()
+        == "POSTGRES_DB=game\nN8N_WEBHOOK_URL=https://a-b.trycloudflare.com/\n"
+    )
+
+
+def test_set_env_value_reports_no_change(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("N8N_WEBHOOK_URL=https://a-b.trycloudflare.com/\n")
+    assert not set_env_value(env, "N8N_WEBHOOK_URL", "https://a-b.trycloudflare.com/")
+
+
+def test_read_env_gives_empty_strings_and_skips_comments(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("# TELEGRAM_BOT_TOKEN=old\nTELEGRAM_BOT_TOKEN=\nPOSTGRES_DB=game\n")
+    assert read_env(env) == {"TELEGRAM_BOT_TOKEN": "", "POSTGRES_DB": "game"}
+    assert read_env(tmp_path / "missing.env") == {}
+
+
+# Lines of a real cloudflared 2026.12.2 log: the container was started twice.
+TUNNEL_LOG = """\
+2026-12-19T12:02:21Z INF Requesting new quick Tunnel on trycloudflare.com...
+2026-12-19T12:02:26Z INF |  https://ocean-breaking-opened-hiking.trycloudflare.com    |
+2026-12-19T12:03:29Z INF Tunnel server stopped
+2026-12-19T12:03:31Z INF Requesting new quick Tunnel on trycloudflare.com...
+2026-12-19T12:03:36Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
+2026-12-19T12:03:36Z INF |  https://widely-kingston-added-computed.trycloudflare.com  |
+"""
+
+
+def test_find_tunnel_url_takes_the_last_address():
+    assert (
+        find_tunnel_url(TUNNEL_LOG)
+        == "https://widely-kingston-added-computed.trycloudflare.com"
+    )
+
+
+def test_find_tunnel_url_ignores_service_hosts():
+    # What cloudflared 2026.12.2 printed in a container without network access.
+    failed = (
+        'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": '
+        "dial tcp: lookup api.trycloudflare.com on 192.168.65.7:53: "
+        "dial udp 192.168.65.7:53: connect: network is unreachable\n"
+    )
+    assert find_tunnel_url(failed) is None
+    assert find_tunnel_url("") is None
+
+
+def test_credentials_without_optional_values():
+    postgres, token = build_credentials(ENV)
+    assert (postgres["id"], postgres["name"], postgres["type"]) == (
+        "ckPostgresGame01",
+        "Game database (n8n_app)",
+        "postgres",
+    )
+    assert postgres["data"] == {
+        "host": "postgres",
+        "port": 5432,
+        "database": "game",
+        "user": "n8n_app",
+        "password": "db-secret",
+        "ssl": "disable",
+    }
+    assert (token["id"], token["type"]) == ("ckIntakeToken001", "httpHeaderAuth")
+    assert token["data"] == {"name": "X-Intake-Token", "value": "intake-secret"}
+
+
+def test_credentials_appear_when_their_values_exist():
+    env = {**ENV, "TELEGRAM_BOT_TOKEN": "123:abc", "ANTHROPIC_API_KEY": "sk-test"}
+    key = {
+        "client_email": "sheets-bot@example.com",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
+    }
+    credentials = {item["id"]: item for item in build_credentials(env, key)}
+    assert list(credentials) == [
+        "ckPostgresGame01",
+        "ckIntakeToken001",
+        "ckTelegramBot001",
+        "ckGoogleSheets01",
+        "ckAnthropicKey01",
+    ]
+    assert credentials["ckTelegramBot001"]["data"]["accessToken"] == "123:abc"
+    assert credentials["ckGoogleSheets01"]["data"] == {
+        "email": "sheets-bot@example.com",
+        "privateKey": key["private_key"],
+    }
+    assert credentials["ckAnthropicKey01"]["data"] == {
+        "name": "x-api-key",
+        "value": "sk-test",
+    }
+    assert [
+        item["id"] for item in build_credentials({**ENV, "TELEGRAM_BOT_TOKEN": ""})
+    ] == [
+        "ckPostgresGame01",
+        "ckIntakeToken001",
+    ]
+
+
+def test_app_settings_switch_ai_on_with_a_key():
+    settings = app_settings({**ENV, "PARTNERS_SHEET_ID": "sheet-1"})
+    assert settings == {
+        "partners_sheet_id": "sheet-1",
+        "partners_applications_gid": "",
+        "telegram_team_chat_id": "",
+        "telegram_admin_chat_id": "",
+        "ai_enabled": "false",
+    }
+    assert app_settings({**ENV, "ANTHROPIC_API_KEY": "sk-test"})["ai_enabled"] == "true"
+
+
+# An export of n8n 3.6.8, shortened.
+EXPORTED = {
+    "updatedAt": "2026-12-19T11:51:24.237Z",
+    "createdAt": "2026-12-19T11:51:24.237Z",
+    "id": "ckPartnersIntkWh",
+    "name": "Partners · Intake (webhook)",
+    "description": None,
+    "active": True,
+    "isArchived": False,
+    "nodes": [{"name": "Webhook", "parameters": {"path": "partner-intake"}}],
+    "connections": {},
+    "settings": {"executionOrder": "v1"},
+    "staticData": None,
+    "meta": {"instanceId": "1a2b3c"},
+    "nodeGroups": [],
+    "pinData": {"Webhook": [{"json": {"body": {"raw_text": "hi"}}}]},
+    "versionId": "17dc5bc8-8b70-4960-abe6-a66d026d4987",
+    "activeVersionId": "17dc5bc8-8b70-4960-abe6-a66d026d4987",
+    "versionCounter": 3,
+    "triggerCount": 1,
+    "sourceWorkflowId": None,
+    "tags": [],
+    "shared": [{"role": "workflow:owner", "projectId": "jFDBUIIWNN0scpGO"}],
+    "versionMetadata": {"name": None, "description": None},
+}
+
+
+def test_normalize_workflow_keeps_only_the_workflow_itself():
+    assert normalize_workflow(EXPORTED) == {
+        "id": "ckPartnersIntkWh",
+        "name": "Partners · Intake (webhook)",
+        "nodes": [{"name": "Webhook", "parameters": {"path": "partner-intake"}}],
+        "connections": {},
+        "settings": {"executionOrder": "v1"},
+    }
+    assert normalize_workflow(normalize_workflow(EXPORTED)) == normalize_workflow(
+        EXPORTED
+    )
+
+
+def test_workflow_json_is_sorted_and_ends_with_a_newline():
+    text = workflow_json(
+        {"name": "Partners · Intake (webhook)", "id": "ckPartnersIntkWh"}
+    )
+    assert (
+        text
+        == '{\n  "id": "ckPartnersIntkWh",\n  "name": "Partners · Intake (webhook)"\n}\n'
+    )
+
+
+def test_workflow_ids_are_fixed_and_files_match_them():
+    assert all(re.fullmatch(r"[A-Za-z0-9]{16}", key) for key in WORKFLOW_FILES)
+    assert len(set(WORKFLOW_FILES.values())) == len(WORKFLOW_FILES)
+    for path in WORKFLOWS_DIR.glob("*.json"):
+        text = path.read_text(encoding="utf-8")
+        workflow = json.loads(text)
+        assert WORKFLOW_FILES[workflow["id"]] == path.name
+        assert text == workflow_json(normalize_workflow(workflow)), path.name
+
+
+UPDATES = {
+    "ok": True,
+    "result": [
+        {
+            "update_id": 1,
+            "message": {
+                "chat": {
+                    "id": 111222333,
+                    "first_name": "Alex",
+                    "last_name": "Demo",
+                    "type": "private",
+                },
+                "text": "/start",
+            },
+        },
+        {
+            "update_id": 2,
+            "my_chat_member": {
+                "chat": {
+                    "id": -1001234567890,
+                    "title": "Studio team",
+                    "type": "supergroup",
+                }
+            },
+        },
+        {
+            "update_id": 3,
+            "message": {
+                "chat": {
+                    "id": 111222333,
+                    "first_name": "Alex",
+                    "last_name": "Demo",
+                    "type": "private",
+                },
+                "text": "hello",
+            },
+        },
+    ],
+}
+
+
+def test_chats_from_updates_lists_each_chat_once():
+    assert chats_from_updates(UPDATES) == [
+        {"id": 111222333, "type": "private", "name": "Alex Demo"},
+        {"id": -1001234567890, "type": "supergroup", "name": "Studio team"},
+    ]
+    assert chats_from_updates({"ok": True, "result": []}) == []
