@@ -557,3 +557,472 @@ LANGUAGE sql AS $$
     )
     SELECT count(*)::integer FROM marked
 $$;
+
+-- ===========================================================================
+-- Scoring and routing by the team's sheets
+-- ===========================================================================
+
+-- A number from a sheet cell; '50 000' and '50,000' read as 50000. Anything
+-- else raises an error that names the sheet row (p_where), so a typo in the
+-- sheet shows up as an error instead of being skipped quietly.
+CREATE OR REPLACE FUNCTION sheet_number(p_where text, p_value text) RETURNS numeric
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_clean text := regexp_replace(coalesce(p_value, ''), '[[:space:]\u00a0,]', '', 'g');
+BEGIN
+    IF v_clean !~ '^[+-]?\d+(\.\d+)?$' THEN
+        RAISE EXCEPTION '%: "%" is not a number', p_where, p_value;
+    END IF;
+    RETURN v_clean::numeric;
+END
+$$;
+
+-- Does a scoring rule match the partner's value? >=, < and between (A..B,
+-- inclusive) compare numbers and work with audience_size only; = compares
+-- numbers there and text elsewhere. in, not_in and contains take a comma
+-- list, without case. A rule that cannot work raises an error naming it,
+-- whatever the partner's value is.
+CREATE OR REPLACE FUNCTION rule_matches(p_where text, p_field text, p_operator text,
+                                        p_value text, p_actual text) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_low  numeric;
+    v_high numeric;
+    v_list text[] := string_to_array(
+        lower(regexp_replace(p_value, '[[:space:]]*,[[:space:]]*', ',', 'g')), ',');
+BEGIN
+    IF p_operator IN ('>=', '<', 'between') OR (p_operator = '=' AND p_field = 'audience_size') THEN
+        IF p_field <> 'audience_size' THEN
+            RAISE EXCEPTION '%: operator % works only with audience_size', p_where, p_operator;
+        END IF;
+        IF p_operator = 'between' THEN
+            IF strpos(p_value, '..') = 0 THEN
+                RAISE EXCEPTION '%: between needs a range like 10000..49999, not "%"',
+                    p_where, p_value;
+            END IF;
+            v_low := sheet_number(p_where, split_part(p_value, '..', 1));
+            v_high := sheet_number(p_where, split_part(p_value, '..', 2));
+        ELSE
+            v_low := sheet_number(p_where, p_value);
+        END IF;
+        RETURN CASE p_operator
+            WHEN '>=' THEN p_actual::numeric >= v_low
+            WHEN '<' THEN p_actual::numeric < v_low
+            WHEN '=' THEN p_actual::numeric = v_low
+            ELSE p_actual::numeric BETWEEN v_low AND v_high
+        END;
+    ELSIF p_operator NOT IN ('=', 'in', 'not_in', 'contains') THEN
+        RAISE EXCEPTION '%: unknown operator "%"', p_where, p_operator;
+    END IF;
+    RETURN CASE p_operator
+        WHEN '=' THEN lower(p_actual) = lower(p_value)
+        WHEN 'in' THEN lower(p_actual) = ANY (v_list)
+        WHEN 'not_in' THEN lower(p_actual) <> ALL (v_list)
+        ELSE EXISTS (SELECT 1 FROM unnest(v_list) AS word
+                     WHERE word <> '' AND strpos(lower(p_actual), word) > 0)
+    END;
+END
+$$;
+
+-- Score a partner by the rows of the "Scoring rules" sheet, as n8n reads them:
+--   [{"Rule": "Big audience", "Field": "audience_size", "Operator": ">=",
+--     "Value": "50000", "Points": "30"}, ...]
+-- Rules are applied in sheet order. A rule is skipped when the partner's field
+-- is empty; an unknown audience also sets the flag 'clarify' (a partner marked
+-- 'manual_review' keeps that mark). Rows with Field 'category' are thresholds:
+-- Rule is the category, Value the minimum score; the highest one reached wins,
+-- else 'cold'. Stores and returns {score, breakdown, category, flag}.
+CREATE OR REPLACE FUNCTION score_partner(p_partner_id bigint, p_rules jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_partner    partners;
+    v_rule       jsonb;
+    v_position   bigint;
+    v_name       text;
+    v_field      text;
+    v_operator   text;
+    v_value      text;
+    v_where      text;
+    v_actual     text;
+    v_matched    boolean;
+    v_points     integer;
+    v_score      integer := 0;
+    v_parts      text[] := '{}';
+    v_categories text[] := '{}';
+    v_minimums   numeric[] := '{}';
+    v_category   text;
+    v_breakdown  text;
+    v_flag       text;
+BEGIN
+    SELECT * INTO v_partner FROM partners WHERE id = p_partner_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'partner % does not exist', p_partner_id;
+    END IF;
+
+    FOR v_rule, v_position IN
+        SELECT r.value, r.ordinality FROM jsonb_array_elements(p_rules) WITH ORDINALITY AS r
+    LOOP
+        v_name := btrim(coalesce(v_rule->>'Rule', ''));
+        v_field := lower(btrim(coalesce(v_rule->>'Field', '')));
+        v_operator := lower(btrim(coalesce(v_rule->>'Operator', '')));
+        v_value := btrim(coalesce(v_rule->>'Value', ''));
+        CONTINUE WHEN v_name || v_field || v_operator || v_value = '';  -- an empty sheet row
+        v_where := format('Scoring rule "%s"', coalesce(nullif(v_name, ''), 'row ' || v_position));
+
+        IF v_field = 'category' THEN
+            IF lower(v_name) NOT IN ('hot', 'warm', 'cold') THEN
+                RAISE EXCEPTION '%: a category must be hot, warm or cold', v_where;
+            ELSIF v_operator <> '>=' THEN
+                RAISE EXCEPTION '%: a category threshold uses >=', v_where;
+            END IF;
+            v_categories := v_categories || lower(v_name);
+            v_minimums := v_minimums || sheet_number(v_where, v_value);
+            CONTINUE;
+        ELSIF v_field NOT IN ('audience_size', 'audience_language', 'audience_country',
+                              'platform', 'offer') THEN
+            RAISE EXCEPTION '%: unknown field "%"', v_where, v_field;
+        END IF;
+
+        v_points := round(sheet_number(v_where, v_rule->>'Points'));
+        v_actual := CASE v_field
+            WHEN 'audience_size' THEN v_partner.audience_size::text
+            WHEN 'audience_language' THEN v_partner.audience_language
+            WHEN 'audience_country' THEN v_partner.audience_country
+            WHEN 'platform' THEN v_partner.platform
+            ELSE v_partner.offer
+        END;
+        -- Checked before the empty-field skip, so a broken rule fails on every partner.
+        v_matched := rule_matches(v_where, v_field, v_operator, v_value, v_actual);
+        IF v_actual IS NOT NULL AND v_matched THEN
+            v_score := v_score + v_points;
+            v_parts := v_parts || format('%s %s%s', v_name,
+                                         CASE WHEN v_points >= 0 THEN '+' ELSE '' END, v_points);
+        END IF;
+    END LOOP;
+
+    SELECT t.category INTO v_category
+    FROM unnest(v_categories, v_minimums) AS t(category, minimum)
+    WHERE v_score >= t.minimum
+    ORDER BY t.minimum DESC
+    LIMIT 1;
+    v_category := coalesce(v_category, 'cold');
+    v_breakdown := coalesce(nullif(array_to_string(v_parts, '; '), ''), 'no rules matched');
+    v_flag := CASE
+        WHEN v_partner.flag = 'manual_review' THEN 'manual_review'
+        WHEN v_partner.audience_size IS NULL THEN 'clarify'
+    END;
+
+    UPDATE partners
+    SET score = v_score, score_breakdown = v_breakdown, category = v_category,
+        flag = v_flag, updated_at = now()
+    WHERE id = p_partner_id;
+    RETURN jsonb_build_object('score', v_score, 'breakdown', v_breakdown,
+                              'category', v_category, 'flag', v_flag);
+END
+$$;
+
+-- Partners in work (status new or in progress) per manager.
+-- n8n writes these numbers into the "In work" column of the "Managers" sheet.
+CREATE OR REPLACE FUNCTION manager_load() RETURNS TABLE (manager text, in_work integer)
+LANGUAGE sql STABLE AS $$
+    SELECT p.manager, (count(*) FILTER (WHERE p.status IN ('new', 'in_progress')))::integer
+    FROM partners AS p
+    WHERE p.manager IS NOT NULL
+    GROUP BY p.manager
+    ORDER BY p.manager
+$$;
+
+-- Pick a manager by the rows of the "Managers" sheet:
+--   [{"Name": "Irina Volkova", "Role": "manager", "Languages": "ru", "Max": "30",
+--     "On vacation": "no", "In work": "12"}, ...]
+-- A partner who has a manager keeps them. Otherwise the candidates are the
+-- managers who speak the partner's language (the audience language when it is
+-- ru, ro or en, else the language of the message), are not on vacation and
+-- have fewer partners in work than their Max (an empty Max has no limit). The
+-- least loaded one wins; on equal load, the one whose first (main) language
+-- is the partner's, then by name. Nobody fits: the first head of partnerships
+-- in the sheet. Stores the manager and returns {manager, reason, load}; load
+-- is the number of partners in work before this one.
+CREATE OR REPLACE FUNCTION route_partner(p_partner_id bigint, p_managers jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_partner  partners;
+    v_language text;
+    v_pick     record;
+BEGIN
+    SELECT * INTO v_partner FROM partners WHERE id = p_partner_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'partner % does not exist', p_partner_id;
+    END IF;
+    IF v_partner.manager IS NOT NULL THEN
+        RETURN jsonb_build_object(
+            'manager', v_partner.manager, 'reason', 'already assigned',
+            'load', coalesce((SELECT l.in_work FROM manager_load() AS l
+                              WHERE l.manager = v_partner.manager), 0));
+    END IF;
+    v_language := CASE WHEN v_partner.audience_language IN ('ru', 'ro', 'en')
+                       THEN v_partner.audience_language ELSE v_partner.message_language END;
+
+    WITH team AS (
+        SELECT btrim(m->>'Name') AS name,
+               lower(btrim(coalesce(m->>'Role', ''))) AS role,
+               string_to_array(lower(regexp_replace(coalesce(m->>'Languages', ''),
+                                                    '[[:space:]]', '', 'g')), ',') AS languages,
+               CASE WHEN btrim(coalesce(m->>'Max', '')) <> ''
+                    THEN sheet_number(format('Manager "%s"', btrim(m->>'Name')), m->>'Max')
+               END AS max_load,
+               lower(btrim(coalesce(m->>'On vacation', ''))) IN ('yes', 'true', '1') AS on_vacation,
+               t.position
+        FROM jsonb_array_elements(p_managers) WITH ORDINALITY AS t(m, position)
+        WHERE btrim(coalesce(m->>'Name', '')) <> ''
+    ), ranked AS (
+        SELECT team.name, team.role, team.position,
+               coalesce(l.in_work, 0) AS load,
+               coalesce(team.languages[1] = v_language, false) AS main_language,
+               coalesce(team.role = 'manager' AND NOT team.on_vacation
+                        AND v_language = ANY (team.languages)
+                        AND (team.max_load IS NULL OR coalesce(l.in_work, 0) < team.max_load),
+                        false) AS fits
+        FROM team
+        LEFT JOIN manager_load() AS l ON l.manager = team.name
+    )
+    SELECT ranked.name, ranked.load, ranked.fits INTO v_pick
+    FROM ranked
+    WHERE ranked.fits OR ranked.role = 'head'
+    -- fitting managers first: the least loaded, then the one whose main language
+    -- it is, then by name; heads after them, in sheet order
+    ORDER BY ranked.fits DESC,
+             CASE WHEN ranked.fits THEN ranked.load END,
+             CASE WHEN ranked.fits THEN ranked.main_language END DESC,
+             CASE WHEN ranked.fits THEN ranked.name END,
+             ranked.position
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'No manager available for % and no head in the Managers sheet',
+            coalesce(v_language, 'an unknown language');
+    END IF;
+
+    UPDATE partners SET manager = v_pick.name, updated_at = now() WHERE id = p_partner_id;
+    RETURN jsonb_build_object(
+        'manager', v_pick.name,
+        'reason', CASE WHEN v_pick.fits THEN format('speaks %s, lowest load', v_language)
+                       ELSE format('no manager available for %s',
+                                   coalesce(v_language, 'an unknown language')) END,
+        'load', v_pick.load);
+END
+$$;
+
+-- ===========================================================================
+-- The CRM row
+-- ===========================================================================
+
+-- A cell value: the value itself, or an empty cell for NULL.
+CREATE OR REPLACE FUNCTION sheet_cell(p_value anyelement) RETURNS json
+LANGUAGE sql STABLE AS $$
+    SELECT coalesce(to_json(p_value), to_json(''::text))
+$$;
+
+-- A moment in studio time: '2026-12-19 10:00'.
+CREATE OR REPLACE FUNCTION studio_time(p_moment timestamptz) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT to_char(p_moment AT TIME ZONE 'Europe/Chisinau', 'YYYY-MM-DD HH24:MI')
+$$;
+
+-- One row of the "Applications" sheet, keyed by its headers in sheet order
+-- (json, not jsonb: jsonb would reorder the keys). p_full = false leaves out
+-- the columns people own (Manager, Status, First response, Partner code) and
+-- the nightly ones (Players, Revenue): updating the row of a repeat
+-- application must not undo what people wrote there.
+CREATE OR REPLACE FUNCTION partner_sheet_row(p_partner_id bigint, p_full boolean) RETURNS json
+LANGUAGE sql STABLE AS $$
+    SELECT json_object_agg(cell.key, cell.value ORDER BY cell.position)
+    FROM partners AS p,
+         json_each(json_build_object(
+             'Partner ID', p.id,
+             'Nickname', p.nickname,
+             'Platform', p.platform,
+             'Channel', sheet_cell(p.channel_url),
+             'Audience', sheet_cell(p.audience_size),
+             'Audience language', sheet_cell(p.audience_language),
+             'Country', sheet_cell(p.audience_country),
+             'Offer', sheet_cell(p.offer),
+             'Channels', array_to_string(p.channels, ', '),
+             'Applications', p.applications_count,
+             'Score', sheet_cell(p.score),
+             'Score breakdown', sheet_cell(p.score_breakdown),
+             'Category', sheet_cell(p.category),
+             'Flag', sheet_cell(p.flag),
+             'Manager', sheet_cell(p.manager),
+             'Status', replace(p.status, '_', ' '),
+             'First application', studio_time(p.first_application_at),
+             'Last application', studio_time(p.last_application_at),
+             'First response', sheet_cell(studio_time(p.first_response_at)),
+             'Partner code', sheet_cell(p.partner_code),
+             'Players', sheet_cell(p.players),
+             'Revenue', sheet_cell(p.revenue),
+             -- a cell holds 50,000 characters: keep the newest messages
+             'Original text', CASE WHEN length(p.texts) > 45000
+                                   THEN '…' || right(p.texts, 45000) ELSE p.texts END
+         )) WITH ORDINALITY AS cell(key, value, position)
+    WHERE p.id = p_partner_id
+      AND (p_full OR cell.key NOT IN ('Manager', 'Status', 'First response', 'Partner code',
+                                      'Players', 'Revenue'))
+$$;
+
+-- ===========================================================================
+-- Control: statuses from the sheet, deadlines, digest, results
+-- ===========================================================================
+
+-- Bring the edits people made in the "Applications" sheet into the database:
+--   [{"Partner ID": 12, "Status": "in progress", "Manager": "Irina Volkova",
+--     "Partner code": "steam1"}, ...]
+-- Writes only what changed: the status; the manager when a person put in
+-- another one; the partner code, in upper case. A row is ignored whole when
+-- its partner or status is unknown, or its code belongs to another partner.
+-- When a status first leaves 'new', p_now (the time of the sync) becomes the
+-- first response; a parameter, so the history (Task 5) can use past moments.
+-- Returns {updated, ignored, first_responses: [{"Partner ID", "First response"}]}.
+CREATE OR REPLACE FUNCTION sync_partner_statuses(p_rows jsonb, p_now timestamptz DEFAULT now())
+RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_row       jsonb;
+    v_id        bigint;
+    v_status    text;
+    v_manager   text;
+    v_code      text;
+    v_partner   partners;
+    v_responded boolean;
+    v_updated   integer := 0;
+    v_ignored   integer := 0;
+    v_responses jsonb := '[]';
+BEGIN
+    FOR v_row IN SELECT value FROM jsonb_array_elements(p_rows) LOOP
+        v_id := CASE WHEN btrim(v_row->>'Partner ID') ~ '^\d{1,18}$'
+                     THEN btrim(v_row->>'Partner ID')::bigint END;
+        -- 'In progress', 'in_progress' -> 'in_progress'
+        v_status := regexp_replace(lower(btrim(coalesce(v_row->>'Status', ''))),
+                                   '[[:space:]_]+', '_', 'g');
+        v_status := CASE WHEN v_status IN ('new', 'in_progress', 'agreed', 'rejected')
+                         THEN v_status END;
+        v_manager := clean_text(v_row->>'Manager');
+        v_code := upper(clean_text(v_row->>'Partner code'));
+
+        SELECT * INTO v_partner FROM partners WHERE id = v_id FOR UPDATE;
+        IF v_partner.id IS NULL OR v_status IS NULL
+           OR EXISTS (SELECT 1 FROM partners WHERE partner_code = v_code AND id <> v_id) THEN
+            v_ignored := v_ignored + 1;
+            CONTINUE;
+        END IF;
+        CONTINUE WHEN v_status = v_partner.status
+            AND (v_manager IS NULL OR v_manager = v_partner.manager)
+            AND (v_code IS NULL OR v_code = v_partner.partner_code);
+
+        v_responded := v_status <> 'new' AND v_partner.first_response_at IS NULL;
+        UPDATE partners SET
+            status = v_status,
+            manager = coalesce(v_manager, manager),
+            partner_code = coalesce(v_code, partner_code),
+            first_response_at = CASE WHEN v_responded THEN p_now ELSE first_response_at END,
+            updated_at = now()
+        WHERE id = v_id;
+        v_updated := v_updated + 1;
+        IF v_responded THEN
+            v_responses := v_responses || jsonb_build_object(
+                'Partner ID', v_id, 'First response', studio_time(p_now));
+        END IF;
+    END LOOP;
+    RETURN jsonb_build_object('updated', v_updated, 'ignored', v_ignored,
+                              'first_responses', v_responses);
+END
+$$;
+
+-- Applications nobody has taken into work in time (the status is still 'new'):
+--   'reminder' to the manager, or to the head when there is no manager yet:
+--       a hot one after 4 hours, the rest after 24 hours;
+--   'escalation' to the head: 24 hours after the reminder.
+-- Each is due once (see mark_partner_reminders). p_now lets tests move the clock.
+CREATE OR REPLACE FUNCTION partner_reminders_due(p_head text, p_now timestamptz DEFAULT now())
+RETURNS TABLE (partner_id bigint, kind text, recipient text, manager text, nickname text,
+               category text, waiting_hours integer)
+LANGUAGE sql STABLE AS $$
+    SELECT p.id, due.kind,
+           CASE WHEN due.kind = 'reminder' THEN coalesce(p.manager, p_head) ELSE p_head END,
+           p.manager, p.nickname, p.category,
+           floor(extract(epoch FROM p_now - p.first_application_at) / 3600)::integer
+    FROM partners AS p
+    CROSS JOIN LATERAL (
+        SELECT 'reminder' AS kind
+        WHERE p.reminded_at IS NULL
+          AND p.first_application_at <= p_now - CASE WHEN p.category = 'hot'
+                                                     THEN interval '4 hours'
+                                                     ELSE interval '24 hours' END
+        UNION ALL
+        SELECT 'escalation'
+        WHERE p.reminded_at <= p_now - interval '24 hours' AND p.escalated_at IS NULL
+    ) AS due
+    WHERE p.status = 'new'
+    ORDER BY p.id
+$$;
+
+-- Remember that reminders or escalations went out; returns how many were marked.
+CREATE OR REPLACE FUNCTION mark_partner_reminders(p_partner_ids bigint[], p_kind text,
+                                                  p_now timestamptz DEFAULT now())
+RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_count integer;
+BEGIN
+    IF p_kind = 'reminder' THEN
+        UPDATE partners SET reminded_at = p_now
+        WHERE id = ANY (p_partner_ids) AND reminded_at IS NULL;
+    ELSIF p_kind = 'escalation' THEN
+        UPDATE partners SET escalated_at = p_now
+        WHERE id = ANY (p_partner_ids) AND escalated_at IS NULL;
+    ELSE
+        RAISE EXCEPTION 'unknown kind "%": use reminder or escalation', p_kind;
+    END IF;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END
+$$;
+
+-- The morning digest: warm and cold applications that are still new and that
+-- the managers have not heard about yet, per manager, best score first.
+CREATE OR REPLACE FUNCTION partner_digest(p_now timestamptz DEFAULT now())
+RETURNS TABLE (manager text, partner_id bigint, nickname text, platform text,
+               audience_size integer, score integer, category text)
+LANGUAGE sql STABLE AS $$
+    SELECT p.manager, p.id, p.nickname, p.platform, p.audience_size, p.score, p.category
+    FROM partners AS p
+    WHERE p.status = 'new'
+      AND p.notified_at IS NULL
+      AND p.category IN ('warm', 'cold')
+      AND p.first_application_at <= p_now
+    ORDER BY p.manager, p.score DESC, p.id
+$$;
+
+-- Nightly results of the partners who have a code: the players who entered it
+-- and what those players paid (successful payments, before the store
+-- commission). Stores them on the partners and returns them.
+CREATE OR REPLACE FUNCTION partner_results(p_now timestamptz DEFAULT now())
+RETURNS TABLE (partner_id bigint, partner_code text, players integer, revenue numeric)
+LANGUAGE sql AS $$
+    WITH results AS (
+        SELECT pa.id,
+               count(DISTINCT pl.id)::integer AS players,
+               coalesce(sum(pay.amount_gross) FILTER (WHERE pay.status = 'success'), 0) AS revenue
+        FROM partners AS pa
+        LEFT JOIN players AS pl ON upper(pl.partner_code) = pa.partner_code
+        LEFT JOIN payments AS pay ON pay.player_id = pl.id
+        WHERE pa.partner_code IS NOT NULL
+        GROUP BY pa.id
+    ), saved AS (
+        UPDATE partners AS pa
+        SET players = r.players, revenue = r.revenue, results_at = p_now
+        FROM results AS r
+        WHERE pa.id = r.id
+        RETURNING pa.id, pa.partner_code, pa.players, pa.revenue
+    )
+    SELECT * FROM saved ORDER BY id
+$$;
