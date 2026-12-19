@@ -33,6 +33,28 @@
         ]
       ]
     },
+    "Log intake": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "New application?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "New application?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Wake dispatcher",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Save to inbox": {
       "main": [
         [
@@ -224,6 +246,68 @@
       ],
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5
+    },
+    {
+      "id": "83cc5526-ad49-442f-ba84-690bdf2f435a",
+      "name": "New application?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "920807a3-d0e0-4a22-bc06-e5824e25b493",
+              "leftValue": "={{ $('Save to inbox').item.json.duplicate }}",
+              "operator": {
+                "operation": "false",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1320,
+        -100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "93bbce49-9806-4b0b-9d2e-1c0dab52d2a9",
+      "name": "Wake dispatcher",
+      "parameters": {
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ckPartnersDsptch"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        }
+      },
+      "position": [
+        1540,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4
     }
   ],
   "settings": {

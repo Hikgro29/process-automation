@@ -1,0 +1,428 @@
+{
+  "connections": {
+    "Claim": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Process each",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Compose alert": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram alert",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every minute": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Claim",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "First alert?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log failed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark alerted",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark alerted": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "First alert?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark failed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log failed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Process each": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Mark failed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Compose alert",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram alert": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log alerted",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Woken by intake": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Claim",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPartnersDsptch",
+  "name": "Partners · Dispatch",
+  "nodes": [
+    {
+      "id": "1cdf3538-292d-48d7-8147-ecbc8bbf8244",
+      "name": "Woken by intake",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "afcdedd8-3013-4ef3-828e-137b209268e6",
+      "name": "Every minute",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "83c425f3-45ce-4e01-ab16-ed658ffc28e9",
+      "maxTries": 3,
+      "name": "Claim",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers"
+        },
+        "query": "-- One run at a time: while another run is processing applications, this one\n-- takes none, and they wait for the next run. Two applications of one creator\n-- processed at once could both add the creator's row to the sheet.\n-- No \"error\" column: n8n retries a node whose output has a field \"error\", and\n-- a retried Claim would take the next applications and leave these behind.\nSELECT id, channel, external_id, raw_text, form_fields, received_at, attempts,\n       claimed_at, extracted\nFROM claim_inbox(\n  CASE WHEN EXISTS (SELECT 1 FROM partner_inbox\n                    WHERE status = 'processing' AND claimed_at > now() - interval '10 minutes')\n       THEN 0 ELSE 10 END)"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "c86e24e9-df48-44e9-ad47-43646b655fba",
+      "name": "Process each",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ckPartnersProcss"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        }
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "1c947d2b-9c1d-49c2-9c72-2cb031030764",
+      "maxTries": 3,
+      "name": "Mark failed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [$json.id, $json.error || 'Unknown error'] }}"
+        },
+        "query": "-- The application goes back to the queue as 'failed' (claim_inbox retries it).\n-- last_step: the last action the processing logged in this attempt. The error\n-- comes back as \"reason\": n8n retries a node whose output has a field \"error\".\nSELECT i.id, i.error AS reason, i.is_repeat,\n       (SELECT l.action FROM automation_log AS l\n        WHERE l.workflow = 'partners-process' AND l.entity_type = 'partner_inbox'\n          AND l.entity_id = i.id::text AND l.logged_at >= i.claimed_at\n        ORDER BY l.id DESC LIMIT 1) AS last_step\nFROM finish_inbox($1, $2) AS i"
+      },
+      "position": [
+        660,
+        160
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "30ccebd2-e387-425c-b8d6-863daf2604b6",
+      "maxTries": 3,
+      "name": "Log failed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-dispatch', 'partner_inbox', String($json.id), 'failed', 'error', $json.reason] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        880,
+        160
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "63379ac7-bd42-418a-a324-aad577e31385",
+      "maxTries": 3,
+      "name": "Mark alerted",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Mark failed').item.json.id] }}"
+        },
+        "query": "SELECT mark_inbox_alerted($1) AS first"
+      },
+      "position": [
+        1100,
+        160
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "00f9ca64-800d-4533-8113-bbcb4cd905d0",
+      "name": "First alert?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "fd56dbdf-782a-4385-8e64-46e2604da260",
+              "leftValue": "={{ $json.first }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1320,
+        160
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "2011f60f-1c15-4a5d-909c-2cb3bd55487e",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        1540,
+        60
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "64801187-3cf4-4238-9e90-21d3d774fed3",
+      "name": "Compose alert",
+      "parameters": {
+        "jsCode": "// The admin alert about an application \"Partners · Process application\" could\n// not finish. n8n hands over only the error message of a sub-workflow, not the\n// node that failed. So the step comes from the journal: the one after the last\n// action this attempt logged. The link opens the failed run, where n8n shows\n// the node itself.\nconst failure = $('Mark failed').item.json;\nconst run = $('Process each').item;\nconst NEXT_STEP = {\n  registered: 'Score',\n  scored: failure.is_repeat ? 'Upsert row' : 'Route',\n  routed: 'Upsert row',\n  sheet_upserted: 'Notify',\n  notified_hot: 'Finish',\n  notified_repeat: 'Finish',\n  queued_for_digest: 'Finish',\n};\nconst step = NEXT_STEP[failure.last_step] ?? 'Register';\nconst executionId = run.metadata?.subExecution?.executionId;\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst lines = [\n  '🚨 Automation alert · for admin',\n  `Partners · Process application failed at \"${step}\" after 3 tries: ${failure.reason}`,\n  `Application #${failure.id} stays in the inbox and will be retried.`,\n];\nif (executionId) {\n  lines.push(`Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/${executionId}`);\n}\nreturn { json: { text: escapeHtml(lines.join('\\n')) } };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        1760,
+        60
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "efe4ad13-9ab7-4b89-8d8b-4a3ad4fcee08",
+      "maxTries": 3,
+      "name": "Telegram alert",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_admin_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        1980,
+        60
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "ef1aacc7-3769-4425-bd7d-5a9fa9c12095"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "6ba57dd6-fe41-4ccf-acb6-0bd96c02b54c",
+      "maxTries": 3,
+      "name": "Log alerted",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-dispatch', 'partner_inbox', String($('Mark failed').item.json.id), 'alerted', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2200,
+        60
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

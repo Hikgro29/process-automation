@@ -1,0 +1,438 @@
+{
+  "connections": {
+    "Has text?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Is /start?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Ask for text",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Is /start?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Welcome",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Save",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Language": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Thank",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "New message?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Language",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log received",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Save": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "New message?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Studio bot": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has text?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Thank": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Wake dispatcher",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Wake dispatcher": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log received",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPartnersIntkTg",
+  "name": "Partners · Intake (Telegram)",
+  "nodes": [
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "d2704e98-45e8-479a-b5a7-e535295de5ad",
+      "name": "Studio bot",
+      "parameters": {
+        "additionalFields": {},
+        "updates": [
+          "message"
+        ]
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "webhookId": "920d78c3-7f23-4c06-802d-3f7fecf87cad"
+    },
+    {
+      "id": "032e30e9-d7ed-4d2d-a6c6-9ed7ac3227ea",
+      "name": "Has text?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "18ed826c-138b-489d-9710-b36bd8207505",
+              "leftValue": "={{ $json.message.text ?? $json.message.caption }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "6fb9a5cb-816b-418b-b514-6de7f118a2f3",
+      "maxTries": 3,
+      "name": "Ask for text",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Studio bot').first().json.message.chat.id }}",
+        "text": "Please send your application as text."
+      },
+      "position": [
+        440,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "47a9bd1d-288e-45fa-ac67-7fb082b9face"
+    },
+    {
+      "id": "8fbc719c-caef-4790-9f17-c813fec9eef8",
+      "name": "Is /start?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "de8360f4-6622-42d0-aae3-b0e5f924f7ac",
+              "leftValue": "={{ ($json.message.text ?? '').trim() }}",
+              "operator": {
+                "operation": "startsWith",
+                "type": "string"
+              },
+              "rightValue": "/start"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "21700027-8871-4fc6-9e91-1497dc936d33",
+      "maxTries": 3,
+      "name": "Welcome",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Studio bot').first().json.message.chat.id }}",
+        "text": "Hi! This is the Clockwork Kingdoms partnership bot. Tell us about your channel: link, audience size, audience language and country, and what you propose. / Привет! Расскажите о канале: ссылка, аудитория, её язык и страна, что предлагаете. / Salut! Spune-ne despre canal: link, audiență, limba și țara ei și ce propui."
+      },
+      "position": [
+        660,
+        -160
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "08297ec4-6a67-48de-8a5b-df1ed7bc7516"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "78dfc32b-eb5c-483d-a4fb-19c3712c5230",
+      "maxTries": 3,
+      "name": "Save",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [String($('Studio bot').first().json.message.chat.id) + ':' + $('Studio bot').first().json.message.message_id, ($('Studio bot').first().json.message.text ?? $('Studio bot').first().json.message.caption), JSON.stringify({ telegram_user: $('Studio bot').first().json.message.from?.username ? '@' + $('Studio bot').first().json.message.from.username : [$('Studio bot').first().json.message.from?.first_name, $('Studio bot').first().json.message.from?.last_name].filter(Boolean).join(' '), telegram_chat_id: $('Studio bot').first().json.message.chat.id }), $('Studio bot').first().json.message.date] }}"
+        },
+        "query": "WITH new_row AS (\n  INSERT INTO partner_inbox (channel, external_id, raw_text, form_fields, received_at)\n  VALUES ('telegram', $1, $2, $3::jsonb, to_timestamp($4))\n  ON CONFLICT (channel, external_id) DO NOTHING\n  RETURNING id\n)\nSELECT coalesce((SELECT id FROM new_row),\n                (SELECT id FROM partner_inbox WHERE channel = 'telegram' AND external_id = $1)) AS inbox_id,\n       NOT EXISTS (SELECT 1 FROM new_row) AS duplicate"
+      },
+      "position": [
+        660,
+        100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9a894bf7-c95b-49a8-9cb6-cb01f1feeef5",
+      "name": "New message?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "6ff27fcd-b17c-496c-91e5-c9176ccb957b",
+              "leftValue": "={{ $json.duplicate }}",
+              "operator": {
+                "operation": "false",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        880,
+        100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "a5a0349c-6425-41f1-9166-a6a76a8dc6dd",
+      "maxTries": 3,
+      "name": "Language",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [($('Studio bot').first().json.message.text ?? $('Studio bot').first().json.message.caption)] }}"
+        },
+        "query": "SELECT detect_language($1) AS lang"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "820e3a00-4bd4-4332-88f2-2f45c2ed0c70",
+      "maxTries": 3,
+      "name": "Thank",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Studio bot').first().json.message.chat.id }}",
+        "text": "={{ $json.lang === 'ru' ? 'Спасибо! Заявка получена, менеджер свяжется с вами.' : $json.lang === 'ro' ? 'Mulțumim! Am primit cererea, un manager vă va contacta.' : 'Thank you! Your application is received; a manager will contact you.' }}"
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "be479556-bb49-4430-aef9-30eddf90927b"
+    },
+    {
+      "id": "146d5d31-0385-4e9c-b8e5-8508d6724a06",
+      "name": "Wake dispatcher",
+      "parameters": {
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ckPartnersDsptch"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        }
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "f5b5389b-1db3-4c3f-8c64-4f3e6406db0b",
+      "maxTries": 3,
+      "name": "Log received",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-intake-telegram', 'partner_inbox', String($('Save').first().json.inbox_id), 'received', $('Save').first().json.duplicate ? 'skipped' : 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1760,
+        100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
