@@ -1,5 +1,23 @@
 {
   "connections": {
+    "Any results?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write results",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Every night at 02:00": {
       "main": [
         [
@@ -16,7 +34,7 @@
         [
           {
             "index": 0,
-            "node": "Write results",
+            "node": "Any results?",
             "type": "main"
           }
         ]
@@ -142,6 +160,40 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "waitBetweenTries": 2000
+    },
+    {
+      "id": "d2e67327-8b6f-49d5-8b00-e7094e0eec27",
+      "name": "Any results?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "bc85bd89-c4d4-4c9e-9d44-90233ef15d1d",
+              "leftValue": "={{ $json['Partner ID'] }}",
+              "operator": {
+                "operation": "exists",
+                "singleValue": true,
+                "type": "number"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
     },
     {
       "credentials": {
@@ -389,8 +441,8 @@
         }
       },
       "position": [
-        660,
-        0
+        880,
+        -100
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.googleSheets",
@@ -416,7 +468,7 @@
         "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
       },
       "position": [
-        880,
+        1100,
         0
       ],
       "retryOnFail": true,

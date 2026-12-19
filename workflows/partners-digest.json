@@ -40,6 +40,28 @@
         ]
       ]
     },
+    "Log digest_sent": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log failed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Mark notified": {
       "main": [
         [
@@ -51,12 +73,41 @@
         ]
       ]
     },
+    "One at a time": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop if any failed",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Telegram",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pause": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "One at a time",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Per manager": {
       "main": [
         [
           {
             "index": 0,
-            "node": "Telegram",
+            "node": "One at a time",
             "type": "main"
           }
         ]
@@ -90,6 +141,13 @@
           {
             "index": 0,
             "node": "Mark notified",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log failed",
             "type": "main"
           }
         ]
@@ -221,11 +279,38 @@
       "id": "e935d5ea-ef63-4c2b-a391-691ffc22ab77",
       "name": "Per manager",
       "parameters": {
-        "jsCode": "// One digest per manager: the warm and cold applications they have not heard\n// about yet, in the order partner_digest() gives them (best score first).\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\nconst shorten = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst MAX_LINES = 30;\nconst PLATFORMS = {\n  youtube: 'YouTube',\n  twitch: 'Twitch',\n  tiktok: 'TikTok',\n  instagram: 'Instagram',\n  telegram: 'Telegram',\n  other: 'Other',\n};\nconst thousands = (value) => String(value).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\nconst audience = (size) => (typeof size === 'number' ? thousands(size) : 'audience unknown');\n\nconst byManager = new Map();\nfor (const { json: row } of $input.all()) {\n  if (!byManager.has(row.manager)) {\n    byManager.set(row.manager, []);\n  }\n  byManager.get(row.manager).push(row);\n}\n\nreturn [...byManager].map(([manager, rows]) => {\n  const count = (category) => rows.filter((row) => row.category === category).length;\n  const lines = [\n    `📋 Morning digest · for ${show(manager)}`,\n    `New since yesterday: ${count('warm')} warm, ${count('cold')} cold`,\n    ...rows\n      .slice(0, MAX_LINES)\n      .map(\n        (row) =>\n          `• ${shorten(show(row.nickname))} · ${PLATFORMS[row.platform] ?? show(row.platform)} · ` +\n          `${audience(row.audience_size)} · ${show(row.score)} ${show(row.category)}`,\n      ),\n  ];\n  if (rows.length > MAX_LINES) {\n    lines.push(`…and ${rows.length - MAX_LINES} more in the sheet`);\n  }\n  return {\n    json: {\n      manager,\n      partner_ids: rows.map((row) => row.partner_id),\n      text: escapeHtml(lines.join('\\n')),\n    },\n  };\n});\n"
+        "jsCode": "// One digest per manager: the warm and cold applications they have not heard\n// about yet, in the order partner_digest() gives them (best score first).\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\n// Cut by characters (code points), not UTF-16 units: an emoji is never cut in half.\nconst shorten = (text) => {\n  const characters = Array.from(text);\n  return characters.length > 60 ? `${characters.slice(0, 60).join('')}…` : text;\n};\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst MAX_LINES = 30;\nconst PLATFORMS = {\n  youtube: 'YouTube',\n  twitch: 'Twitch',\n  tiktok: 'TikTok',\n  instagram: 'Instagram',\n  telegram: 'Telegram',\n  other: 'Other',\n};\nconst thousands = (value) => String(value).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\nconst audience = (size) => (typeof size === 'number' ? thousands(size) : 'audience unknown');\n\nconst byManager = new Map();\nfor (const { json: row } of $input.all()) {\n  if (!byManager.has(row.manager)) {\n    byManager.set(row.manager, []);\n  }\n  byManager.get(row.manager).push(row);\n}\n\nreturn [...byManager].map(([manager, rows]) => {\n  const count = (category) => rows.filter((row) => row.category === category).length;\n  const lines = [\n    `📋 Morning digest · for ${show(manager)}`,\n    `New since yesterday: ${count('warm')} warm, ${count('cold')} cold`,\n    ...rows\n      .slice(0, MAX_LINES)\n      .map(\n        (row) =>\n          `• ${shorten(show(row.nickname))} · ${PLATFORMS[row.platform] ?? show(row.platform)} · ` +\n          `${audience(row.audience_size)} · ${show(row.score)} ${show(row.category)}`,\n      ),\n  ];\n  if (rows.length > MAX_LINES) {\n    lines.push(`…and ${rows.length - MAX_LINES} more in the sheet`);\n  }\n  return {\n    json: {\n      manager,\n      partner_ids: rows.map((row) => row.partner_id),\n      text: escapeHtml(lines.join('\\n')),\n    },\n  };\n});\n"
       },
       "position": [
         880,
         -100
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "18b26507-cc4b-4337-b1bd-9e2edf9b312a",
+      "name": "One at a time",
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        1100,
+        -100
+      ],
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3
+    },
+    {
+      "id": "45927504-3384-4972-82e9-3ab095169552",
+      "name": "Stop if any failed",
+      "parameters": {
+        "jsCode": "// All digests are done. One that Telegram did not take after 3 tries is\n// logged as \"failed\" and its partners stay unmarked, so they go into the\n// next digest. This run then ends in an error, so the failure shows.\nconst actions = $input.all().map((item) => item.json.action);\nconst failed = actions.filter((action) => action === 'failed').length;\nif (failed > 0) {\n  throw new Error(\n    `${failed} of ${actions.length} digests could not be sent to Telegram after 3 tries. ` +\n      'Their partners stay unmarked and go into the next digest. The reasons are in automation_log (action \"failed\").',\n  );\n}\nreturn [{ json: { sent: actions.length } }];\n"
+      },
+      "position": [
+        1320,
+        -250
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -240,6 +325,7 @@
       "id": "d03cf556-675b-4309-9c5c-d851c7e47737",
       "maxTries": 3,
       "name": "Telegram",
+      "onError": "continueErrorOutput",
       "parameters": {
         "additionalFields": {
           "appendAttribution": false,
@@ -250,8 +336,8 @@
         "text": "={{ $json.text }}"
       },
       "position": [
-        1100,
-        -100
+        1320,
+        0
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.telegram",
@@ -272,12 +358,12 @@
       "parameters": {
         "operation": "executeQuery",
         "options": {
-          "queryReplacement": "={{ [$('Per manager').item.json.partner_ids] }}"
+          "queryReplacement": "={{ [$('One at a time').item.json.partner_ids] }}"
         },
         "query": "SELECT mark_partner_notified($1::bigint[]) AS marked"
       },
       "position": [
-        1320,
+        1540,
         -100
       ],
       "retryOnFail": true,
@@ -298,18 +384,60 @@
       "parameters": {
         "operation": "executeQuery",
         "options": {
-          "queryReplacement": "={{ ['partners-digest', 'manager', $('Per manager').item.json.manager, 'digest_sent', 'ok', null] }}"
+          "queryReplacement": "={{ ['partners-digest', 'manager', $('One at a time').item.json.manager, 'digest_sent', 'ok', null] }}"
         },
-        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
       },
       "position": [
-        1540,
+        1760,
         -100
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "42f3a97e-f810-41a6-977d-b2b6455d795b",
+      "maxTries": 3,
+      "name": "Log failed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-digest', 'manager', $('One at a time').item.json.manager, 'failed', 'error', String($json.error || 'unknown error').replace(/bot\\d+:[\\w-]+/g, 'bot<token>')] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
+      },
+      "position": [
+        1540,
+        100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "557bbd39-08ea-4244-8ab6-4ad001f14df4",
+      "name": "Pause",
+      "parameters": {
+        "amount": 3.1,
+        "resume": "timeInterval",
+        "unit": "seconds"
+      },
+      "position": [
+        1980,
+        0
+      ],
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.3,
+      "webhookId": "dc391abb-4f9a-4818-961b-18a058ac015c"
     },
     {
       "credentials": {

@@ -11,6 +11,17 @@
         ]
       ]
     },
+    "Blank first responses": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "First responses",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Collect": {
       "main": [
         [
@@ -27,7 +38,7 @@
         [
           {
             "index": 0,
-            "node": "Telegram",
+            "node": "One at a time",
             "type": "main"
           }
         ]
@@ -71,12 +82,12 @@
         [
           {
             "index": 0,
-            "node": "Due",
+            "node": "Load",
             "type": "main"
           },
           {
             "index": 0,
-            "node": "Load",
+            "node": "Due",
             "type": "main"
           }
         ]
@@ -104,12 +115,34 @@
         ]
       ]
     },
+    "Log failed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log reminder": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Log synced": {
       "main": [
         [
           {
             "index": 0,
-            "node": "First responses",
+            "node": "Blank first responses",
             "type": "main"
           },
           {
@@ -137,6 +170,35 @@
           {
             "index": 0,
             "node": "Log reminder",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "One at a time": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop if any failed",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Telegram",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pause": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "One at a time",
             "type": "main"
           }
         ]
@@ -181,6 +243,24 @@
           {
             "index": 0,
             "node": "Mark",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log failed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Write first response": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log first responses",
             "type": "main"
           }
         ]
@@ -348,17 +428,44 @@
       "waitBetweenTries": 2000
     },
     {
-      "id": "637d5c88-7a00-4aa8-9f06-850bd6555502",
-      "name": "First responses",
+      "id": "1ec7d916-bab8-4f41-97b7-0b7cc2247817",
+      "name": "Blank first responses",
       "parameters": {
-        "jsCode": "// The partners whose status left \"new\" in this sync, one item each:\n// {\"Partner ID\": 12, \"First response\": \"2026-12-19 10:05\"}.\nreturn $('Sync').first().json.r.first_responses.map((row) => ({ json: row }));\n"
+        "jsCode": "// The partners whose \"First response\" cell is empty in the sheet read at the\n// start of this run. The read comes before the sync, so a status that changed\n// just now is here too. The database fills in the cells it knows, so a write\n// that failed or never ran is made good by the next hourly run.\nconst ids = [];\nfor (const { json: row } of $('Applications').all()) {\n  const id = String(row['Partner ID'] ?? '').trim();\n  if (/^\\d{1,15}$/.test(id) && String(row['First response'] ?? '').trim() === '') {\n    ids.push(Number(id));\n  }\n}\nreturn ids.length > 0 ? [{ json: { ids } }] : [];\n"
       },
       "position": [
         1320,
-        -200
+        -250
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "712b393d-f7de-4d5a-86da-52d5fa304992",
+      "maxTries": 3,
+      "name": "First responses",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [$json.ids] }}"
+        },
+        "query": "SELECT id AS \"Partner ID\", studio_time(first_response_at) AS \"First response\"\nFROM partners\nWHERE first_response_at IS NOT NULL AND id = ANY ($1::bigint[])\nORDER BY id"
+      },
+      "position": [
+        1540,
+        -250
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
     },
     {
       "credentials": {
@@ -606,12 +713,39 @@
         }
       },
       "position": [
-        1540,
-        -200
+        1760,
+        -250
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "executeOnce": true,
+      "id": "2f9eb63e-c5b4-4e5b-ae08-8b4ec0fc49ee",
+      "maxTries": 3,
+      "name": "Log first responses",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-control', 'partners', String($('Write first response').all().length), 'first_response_written', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1980,
+        -250
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
       "waitBetweenTries": 2000
     },
     {
@@ -662,128 +796,6 @@
       "typeVersion": 2
     },
     {
-      "credentials": {
-        "postgres": {
-          "id": "ckPostgresGame01",
-          "name": "Game database (n8n_app)"
-        }
-      },
-      "id": "e8b4defb-3a9c-4136-aaf2-7597f8ffaf98",
-      "maxTries": 3,
-      "name": "Due",
-      "parameters": {
-        "operation": "executeQuery",
-        "options": {
-          "largeNumbersOutput": "numbers",
-          "queryReplacement": "={{ [$json.head] }}"
-        },
-        "query": "SELECT * FROM partner_reminders_due($1)"
-      },
-      "position": [
-        1760,
-        0
-      ],
-      "retryOnFail": true,
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.9,
-      "waitBetweenTries": 2000
-    },
-    {
-      "id": "7d20ae1c-cbfe-42e8-8e8f-56c616f8984d",
-      "name": "Compose reminder",
-      "parameters": {
-        "jsCode": "// A reminder for the manager, or an escalation for the head of partnerships.\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\nconst shorten = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst due = $json;\nconst nickname = shorten(show(due.nickname));\nlet lines;\nif (due.kind === 'escalation') {\n  lines = [\n    `⚠️ Escalation · for ${show(due.recipient)} (head of partnerships)`,\n    `${nickname} got no response for ${due.waiting_hours} h. Manager: ${due.manager ?? 'not assigned'}.`,\n  ];\n} else {\n  const category = due.category ? `${due.category[0].toUpperCase()}${due.category.slice(1)} application` : 'Application';\n  lines = [\n    `⏰ Reminder · for ${show(due.recipient)}`,\n    `${category} from ${nickname} has been waiting ${due.waiting_hours} h. Status is still \"new\".`,\n  ];\n}\nreturn { json: { partner_id: due.partner_id, kind: due.kind, text: escapeHtml(lines.join('\\n')) } };\n",
-        "mode": "runOnceForEachItem"
-      },
-      "position": [
-        1980,
-        0
-      ],
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2
-    },
-    {
-      "credentials": {
-        "telegramApi": {
-          "id": "ckTelegramBot001",
-          "name": "Studio bot"
-        }
-      },
-      "id": "e2644f63-7b65-494e-92c5-c786d213d9f0",
-      "maxTries": 3,
-      "name": "Telegram",
-      "parameters": {
-        "additionalFields": {
-          "appendAttribution": false,
-          "disable_web_page_preview": true,
-          "parse_mode": "HTML"
-        },
-        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
-        "text": "={{ $json.text }}"
-      },
-      "position": [
-        2200,
-        0
-      ],
-      "retryOnFail": true,
-      "type": "n8n-nodes-base.telegram",
-      "typeVersion": 1.2,
-      "waitBetweenTries": 2000,
-      "webhookId": "a6819dc9-765c-4a02-b14f-9d912fba3062"
-    },
-    {
-      "credentials": {
-        "postgres": {
-          "id": "ckPostgresGame01",
-          "name": "Game database (n8n_app)"
-        }
-      },
-      "id": "a5feab3c-8a60-46c0-8b25-5fe807196569",
-      "maxTries": 3,
-      "name": "Mark",
-      "parameters": {
-        "operation": "executeQuery",
-        "options": {
-          "queryReplacement": "={{ [$('Compose reminder').item.json.partner_id, $('Compose reminder').item.json.kind] }}"
-        },
-        "query": "SELECT mark_partner_reminders(ARRAY[$1]::bigint[], $2) AS marked"
-      },
-      "position": [
-        2420,
-        0
-      ],
-      "retryOnFail": true,
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.9,
-      "waitBetweenTries": 2000
-    },
-    {
-      "credentials": {
-        "postgres": {
-          "id": "ckPostgresGame01",
-          "name": "Game database (n8n_app)"
-        }
-      },
-      "id": "c105669f-77b4-4875-92ed-3f32d82c5059",
-      "maxTries": 3,
-      "name": "Log reminder",
-      "parameters": {
-        "operation": "executeQuery",
-        "options": {
-          "queryReplacement": "={{ ['partners-control', 'partner', String($('Compose reminder').item.json.partner_id), $('Compose reminder').item.json.kind === 'escalation' ? 'escalated' : 'reminded', 'ok', null] }}"
-        },
-        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
-      },
-      "position": [
-        2640,
-        0
-      ],
-      "retryOnFail": true,
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.9,
-      "waitBetweenTries": 2000
-    },
-    {
       "alwaysOutputData": true,
       "credentials": {
         "postgres": {
@@ -801,7 +813,7 @@
       },
       "position": [
         1760,
-        250
+        0
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -816,7 +828,7 @@
       },
       "position": [
         1980,
-        250
+        0
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -915,12 +927,204 @@
       },
       "position": [
         2200,
-        250
+        0
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.7,
       "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "e8b4defb-3a9c-4136-aaf2-7597f8ffaf98",
+      "maxTries": 3,
+      "name": "Due",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [$json.head] }}"
+        },
+        "query": "SELECT * FROM partner_reminders_due($1)"
+      },
+      "position": [
+        1760,
+        300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7d20ae1c-cbfe-42e8-8e8f-56c616f8984d",
+      "name": "Compose reminder",
+      "parameters": {
+        "jsCode": "// A reminder for the manager, or an escalation for the head of partnerships.\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\n// Cut by characters (code points), not UTF-16 units: an emoji is never cut in half.\nconst shorten = (text) => {\n  const characters = Array.from(text);\n  return characters.length > 60 ? `${characters.slice(0, 60).join('')}…` : text;\n};\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst due = $json;\nconst nickname = shorten(show(due.nickname));\nlet lines;\nif (due.kind === 'escalation') {\n  lines = [\n    `⚠️ Escalation · for ${show(due.recipient)} (head of partnerships)`,\n    `${nickname} got no response for ${due.waiting_hours} h. Manager: ${due.manager ?? 'not assigned'}.`,\n  ];\n} else {\n  const category = due.category ? `${due.category[0].toUpperCase()}${due.category.slice(1)} application` : 'Application';\n  lines = [\n    `⏰ Reminder · for ${show(due.recipient)}`,\n    `${category} from ${nickname} has been waiting ${due.waiting_hours} h. Status is still \"new\".`,\n  ];\n}\nreturn { json: { partner_id: due.partner_id, kind: due.kind, text: escapeHtml(lines.join('\\n')) } };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        1980,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "3a39bfff-561f-4f8b-89b8-a67984e51885",
+      "name": "One at a time",
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        2200,
+        300
+      ],
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3
+    },
+    {
+      "id": "c7193cc1-83b4-47c4-ab6a-2ddfa7ae7a63",
+      "name": "Stop if any failed",
+      "parameters": {
+        "jsCode": "// All reminders and escalations are done. One that Telegram did not take\n// after 3 tries is logged as \"failed\" and stays unmarked, so the next hourly\n// run sends it again. This run then ends in an error, so the failure shows.\nconst actions = $input.all().map((item) => item.json.action);\nconst failed = actions.filter((action) => action === 'failed').length;\nif (failed > 0) {\n  throw new Error(\n    `${failed} of ${actions.length} messages could not be sent to Telegram after 3 tries. ` +\n      'They stay unmarked and go out with the next hourly run. The reasons are in automation_log (action \"failed\").',\n  );\n}\nreturn [{ json: { sent: actions.length } }];\n"
+      },
+      "position": [
+        2420,
+        150
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "e2644f63-7b65-494e-92c5-c786d213d9f0",
+      "maxTries": 3,
+      "name": "Telegram",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        2420,
+        400
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "a6819dc9-765c-4a02-b14f-9d912fba3062"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "a5feab3c-8a60-46c0-8b25-5fe807196569",
+      "maxTries": 3,
+      "name": "Mark",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('One at a time').item.json.partner_id, $('One at a time').item.json.kind] }}"
+        },
+        "query": "SELECT mark_partner_reminders(ARRAY[$1]::bigint[], $2) AS marked"
+      },
+      "position": [
+        2640,
+        300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "c105669f-77b4-4875-92ed-3f32d82c5059",
+      "maxTries": 3,
+      "name": "Log reminder",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-control', 'partner', String($('One at a time').item.json.partner_id), $('One at a time').item.json.kind === 'escalation' ? 'escalated' : 'reminded', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
+      },
+      "position": [
+        2860,
+        300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "1070595a-490e-4fe0-bb10-b7c832d19fe4",
+      "maxTries": 3,
+      "name": "Log failed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-control', 'partner', String($('One at a time').item.json.partner_id), 'failed', 'error', ($('One at a time').item.json.kind + ': ' + String($json.error || 'unknown error')).replace(/bot\\d+:[\\w-]+/g, 'bot<token>')] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
+      },
+      "position": [
+        2640,
+        500
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "d7363372-4b8a-4429-925d-88fc30aa4e15",
+      "name": "Pause",
+      "parameters": {
+        "amount": 3.1,
+        "resume": "timeInterval",
+        "unit": "seconds"
+      },
+      "position": [
+        3080,
+        400
+      ],
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.3,
+      "webhookId": "5d0677c3-c874-4729-8072-50e0bb3635af"
     }
   ],
   "settings": {
