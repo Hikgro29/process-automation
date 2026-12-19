@@ -39,6 +39,7 @@ CONTAINER_IMPORT = "/home/node/ck-import"
 # A Telegram trigger signs the bot's webhook with "<workflow id>_<node id>".
 # Both ids are public in git, so inside n8n the trigger node gets a secret id.
 TELEGRAM_TRIGGER = "n8n-nodes-base.telegramTrigger"
+EXECUTE_WORKFLOW = "n8n-nodes-base.executeWorkflow"
 
 # Workflow id -> file in workflows/. Fixed ids let deploy and export always match
 # the same workflow. Like the ids n8n makes itself, they are 16 letters and digits.
@@ -289,11 +290,48 @@ def deploy() -> None:
     # Import puts the files in as new drafts and unpublishes these workflows.
     # n8n gets copies, not the files in git: Telegram triggers need secret ids.
     import_workflows([with_secret_trigger_ids(item, key) for item in workflows])
-    for workflow in workflows:
+    for workflow in publish_order(workflows):
         n8n_cli("publish:workflow", f"--id={workflow['id']}")
     print(
         f"Published {len(workflows)} workflows. n8n switches to them within about 15 s."
     )
+
+
+def called_workflows(workflow: dict) -> set[str]:
+    """Ids of the workflows this one calls or names as its error workflow."""
+    ids = {workflow.get("settings", {}).get("errorWorkflow", "")}
+    for node in workflow["nodes"]:
+        if node.get("type") == EXECUTE_WORKFLOW:
+            target = node.get("parameters", {}).get("workflowId", "")
+            ids.add(target.get("value", "") if isinstance(target, dict) else target)
+    return ids - {"", workflow["id"]}
+
+
+def publish_order(workflows: list[dict]) -> list[dict]:
+    """The workflows, each after the ones it calls.
+
+    n8n publishes a workflow only when the workflows it calls are published,
+    and the import in deploy() has just unpublished them all.
+    """
+    by_id = {workflow["id"]: workflow for workflow in workflows}
+    done: list[str] = []
+    path: list[str] = []
+
+    def visit(workflow_id: str) -> None:
+        if workflow_id in done:
+            return
+        if workflow_id in path:
+            loop = " -> ".join([*path[path.index(workflow_id) :], workflow_id])
+            raise SystemExit(f"Workflows call each other in a loop: {loop}")
+        path.append(workflow_id)
+        for callee in sorted(called_workflows(by_id[workflow_id]) & by_id.keys()):
+            visit(callee)
+        path.pop()
+        done.append(workflow_id)
+
+    for workflow in workflows:
+        visit(workflow["id"])
+    return [by_id[workflow_id] for workflow_id in done]
 
 
 def normalize_workflow(workflow: dict) -> dict:

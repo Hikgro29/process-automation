@@ -4,6 +4,8 @@ import json
 import re
 import uuid
 
+import pytest
+
 from ops.env import read_env, set_env_value
 from ops.n8n import (
     WORKFLOW_FILES,
@@ -12,6 +14,7 @@ from ops.n8n import (
     build_credentials,
     chats_from_updates,
     normalize_workflow,
+    publish_order,
     with_public_trigger_ids,
     with_secret_trigger_ids,
     workflow_json,
@@ -208,6 +211,46 @@ def test_workflow_ids_are_fixed_and_files_match_them():
         workflow = json.loads(text)
         assert WORKFLOW_FILES[workflow["id"]] == path.name
         assert text == workflow_json(normalize_workflow(workflow)), path.name
+
+
+def workflow(workflow_id: str, calls: tuple[str, ...] = (), error_workflow="") -> dict:
+    """A workflow that calls others with Execute Workflow nodes."""
+    nodes = [
+        {
+            "id": f"node-{callee}",
+            "name": f"Call {callee}",
+            "type": "n8n-nodes-base.executeWorkflow",
+            "parameters": {"workflowId": {"__rl": True, "mode": "id", "value": callee}},
+        }
+        for callee in calls
+    ]
+    settings = {"errorWorkflow": error_workflow} if error_workflow else {}
+    return {"id": workflow_id, "nodes": nodes, "connections": {}, "settings": settings}
+
+
+def test_publish_order_puts_called_workflows_first():
+    # n8n publishes a workflow only after the workflows it calls. The files
+    # come in name order, where the dispatcher stands before the processor.
+    files = [
+        workflow("ckPartnersDsptch", ("ckPartnersProcss",), "ckSystemErrAlert"),
+        workflow("ckPartnersIntkTg", ("ckPartnersDsptch",)),
+        workflow("ckPartnersIntkWh", ("ckPartnersDsptch",)),
+        workflow("ckPartnersProcss"),
+        workflow("ckSystemErrAlert"),
+    ]
+    order = [item["id"] for item in publish_order(files)]
+    assert sorted(order) == sorted(item["id"] for item in files)
+    assert order.index("ckPartnersProcss") < order.index("ckPartnersDsptch")
+    assert order.index("ckSystemErrAlert") < order.index("ckPartnersDsptch")
+    assert order.index("ckPartnersDsptch") < order.index("ckPartnersIntkTg")
+    assert order.index("ckPartnersDsptch") < order.index("ckPartnersIntkWh")
+
+
+def test_publish_order_refuses_a_loop():
+    loop = [workflow("ckWorkflowA00001", ("ckWorkflowB00001",))]
+    loop.append(workflow("ckWorkflowB00001", ("ckWorkflowA00001",)))
+    with pytest.raises(SystemExit, match="call each other in a loop"):
+        publish_order(loop)
 
 
 TELEGRAM_WORKFLOW = {
