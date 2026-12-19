@@ -1,0 +1,226 @@
+{
+  "connections": {
+    "Accepted": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log intake",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Application": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Check application",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Check application": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Valid?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Save to inbox": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Accepted",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Save to inbox",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Rejected",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPartnersIntkWh",
+  "name": "Partners · Intake (webhook)",
+  "nodes": [
+    {
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ckIntakeToken001",
+          "name": "Partner intake token"
+        }
+      },
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e01",
+      "name": "Application",
+      "parameters": {
+        "authentication": "headerAuth",
+        "httpMethod": "POST",
+        "options": {},
+        "path": "partner-intake",
+        "responseMode": "responseNode"
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "webhookId": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e02"
+    },
+    {
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e03",
+      "name": "Check application",
+      "parameters": {
+        "jsCode": "// Check the application before it goes into the inbox.\nconst body = $json.body ?? {};\nconst errors = [];\nif (!['form', 'discord', 'email'].includes(body.channel)) {\n  errors.push('channel must be form, discord or email');\n}\nfor (const field of ['external_id', 'raw_text']) {\n  if (typeof body[field] !== 'string' || body[field].trim() === '') {\n    errors.push(`${field} must be a non-empty string`);\n  }\n}\nconst formFields = body.form_fields ?? {};\nif (typeof formFields !== 'object' || Array.isArray(formFields)) {\n  errors.push('form_fields must be an object');\n}\nconst receivedAt = body.received_at ?? null;\nif (receivedAt !== null && (typeof receivedAt !== 'string' || Number.isNaN(Date.parse(receivedAt)))) {\n  errors.push('received_at must be an ISO 8601 time');\n}\nreturn {\n  json: {\n    valid: errors.length === 0,\n    error: errors.join('; '),\n    channel: body.channel,\n    external_id: body.external_id,\n    raw_text: body.raw_text,\n    form_fields: formFields,\n    received_at: receivedAt,\n  },\n};\n",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e04",
+      "name": "Valid?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e05",
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e06",
+      "name": "Save to inbox",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [$json.channel, $json.external_id, $json.raw_text, JSON.stringify($json.form_fields), $json.received_at] }}"
+        },
+        "query": "WITH new_row AS (\n  INSERT INTO partner_inbox (channel, external_id, raw_text, form_fields, received_at)\n  VALUES ($1, $2, $3, $4::jsonb, coalesce($5::timestamptz, now()))\n  ON CONFLICT (channel, external_id) DO NOTHING\n  RETURNING id\n)\nSELECT (SELECT id FROM new_row) AS inbox_id,\n       NOT EXISTS (SELECT 1 FROM new_row) AS duplicate"
+      },
+      "position": [
+        660,
+        -100
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e07",
+      "name": "Accepted",
+      "parameters": {
+        "options": {
+          "responseCode": 202
+        },
+        "respondWith": "json",
+        "responseBody": "={{ { inbox_id: $json.inbox_id, duplicate: $json.duplicate } }}"
+      },
+      "position": [
+        880,
+        -100
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e08",
+      "name": "Log intake",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Check application').item.json.channel, $('Check application').item.json.external_id, $json.duplicate ? 'skipped' : 'ok'] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result)\nSELECT 'partners-intake-webhook', 'partner_inbox', id::text, 'received', $3\nFROM partner_inbox\nWHERE channel = $1 AND external_id = $2"
+      },
+      "position": [
+        1100,
+        -100
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e09",
+      "name": "Rejected",
+      "parameters": {
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json",
+        "responseBody": "={{ { error: $json.error } }}"
+      },
+      "position": [
+        660,
+        100
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
