@@ -1,0 +1,564 @@
+"""Partner intake in SQL: parsing without AI, duplicates, the inbox queue."""
+
+import threading
+from datetime import datetime, timezone
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from simulator.db import connect
+
+FORM = {
+    "nickname": "SteamWarden",
+    "platform": "",
+    "channel_url": "https://www.youtube.com/@SteamWarden",
+    "email": "steam.warden@example.com",
+    "audience_size": "120k",
+    "audience_language": "RU",
+    "country": "md",
+    "offer": "Sponsored integration in a weekly stream",
+}
+
+
+def one(conn, query: str, *params):
+    return conn.execute(query, params).fetchone()[0]
+
+
+def add_inbox(
+    conn,
+    channel: str,
+    raw_text: str = "",
+    form_fields: dict | None = None,
+    received_at: str = "2026-12-19 08:00+00",
+) -> int:
+    return one(
+        conn,
+        "INSERT INTO partner_inbox (channel, external_id, raw_text, form_fields, received_at) "
+        "VALUES (%s, gen_random_uuid()::text, %s, %s, %s) RETURNING id",
+        channel,
+        raw_text,
+        Jsonb(form_fields or {}),
+        received_at,
+    )
+
+
+def register(conn, inbox_id: int) -> dict:
+    """What the processing workflow does without AI: fields, then registration."""
+    return one(
+        conn,
+        "SELECT register_application(%s, fields_from_inbox(%s))",
+        inbox_id,
+        inbox_id,
+    )
+
+
+def partner(conn, partner_id: int) -> dict:
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
+            "SELECT * FROM partners WHERE id = %s", (partner_id,)
+        ).fetchone()
+
+
+def claim(conn) -> list[tuple]:
+    return conn.execute("SELECT id, attempts FROM claim_inbox()").fetchall()
+
+
+CHANNEL_KEYS = {
+    "https://www.YouTube.com/@IronWolf/videos?si=1": "youtube.com/@ironwolf",
+    "http://m.youtube.com/channel/UCAbC123": "youtube.com/channel/UCAbC123",
+    "https://twitch.tv/GearQueen#about": "twitch.tv/gearqueen",
+    "https://telegram.me/BaronPlays": "t.me/baronplays",
+    "HTTPS://TikTok.com/@Knight_MD": "tiktok.com/@knight_md",
+    "youtube.com/c/CogMaster/featured": "youtube.com/c/cogmaster",
+    "https://twitter.com/RavenRO/": "x.com/ravenro",
+    "https://raven.example.com/Streams/": "raven.example.com/streams",
+    "@ironwolf": None,
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ": None,  # a video, not a channel
+    "https://twitch.tv/videos/123456": None,  # a recording, not a channel
+    "https://www.tiktok.com/": None,  # the site, not a channel
+    "   ": None,
+}
+
+
+def test_channel_links_are_normalised(conn):
+    keys = {
+        url: one(conn, "SELECT normalize_channel_url(%s)", url) for url in CHANNEL_KEYS
+    }
+    assert keys == CHANNEL_KEYS
+    assert one(conn, "SELECT normalize_channel_url(NULL)") is None
+
+
+PLATFORMS = {
+    "https://www.youtube.com/@IronWolf": "youtube",
+    "youtu.be/dQw4w9WgXcQ": "youtube",
+    "twitch.tv/gearqueen": "twitch",
+    "https://www.tiktok.com/@knight_md": "tiktok",
+    "instagram.com/raven.ro": "instagram",
+    "https://telegram.me/BaronPlays": "telegram",
+    "https://x.com/ravenro": "other",
+    "@ironwolf": None,
+}
+
+
+def test_platform_comes_from_the_link(conn):
+    platforms = {
+        url: one(conn, "SELECT platform_from_url(%s)", url) for url in PLATFORMS
+    }
+    assert platforms == PLATFORMS
+    assert one(conn, "SELECT platform_from_url(NULL)") is None
+
+
+def test_nicknames_and_contacts_are_normalised(conn):
+    def nickname(value):
+        return one(conn, "SELECT normalize_nickname(%s)", value)
+
+    def contact(value):
+        return one(conn, "SELECT normalize_contact(%s)", value)
+
+    assert nickname("@Iron Wolf ") == "ironwolf"
+    assert nickname("   ") is None
+    assert contact(" Iron.Wolf@Example.com") == "iron.wolf@example.com"
+    assert contact("@BaronPlays") == "@baronplays"
+    assert contact("") is None
+
+
+LANGUAGES = {
+    "Привет! У меня канал про стратегии": "ru",
+    "Bună ziua, am un canal de jocuri": "ro",  # diacritics
+    "Salut, am un canal si caut colaborare": "ro",  # Romanian words without them
+    "Hi, I film my walks along the canal": "en",  # one Romanian-looking word is not enough
+    "Hello! I stream strategy games": "en",
+}
+
+
+def test_message_language_is_detected(conn):
+    languages = {
+        text: one(conn, "SELECT detect_language(%s)", text) for text in LANGUAGES
+    }
+    assert languages == LANGUAGES
+    assert one(conn, "SELECT detect_language('')") is None
+
+
+AUDIENCES = {
+    "120k subscribers": 120000,
+    "120 000 подписчиков": 120000,
+    "45.000 de abonați": 45000,
+    "1.2M followers": 1200000,
+    "Подписчиков: 15 тыс.": 15000,
+    "Am 30 mii de urmăritori pe TikTok": 30000,
+    "My channel has 500 videos and 20k subscribers": 20000,
+    "I posted 300 videos": None,
+}
+
+
+def test_audience_size_is_found_next_to_its_word(conn):
+    query = "SELECT (extract_basic_fields(%s)->>'audience_size')::integer"
+    audiences = {text: one(conn, query, text) for text in AUDIENCES}
+    assert audiences == AUDIENCES
+
+
+# The multiplier written as a word, with a decimal comma; Romanian puts "de"
+# before it from 20 on.
+SPELLED_AUDIENCES = {
+    "1.2 million subscribers": 1200000,
+    "3 mln followers": 3000000,
+    "1 миллион подписчиков": 1000000,
+    "1,2 миллиона подписчиков": 1200000,
+    "5 миллионов подписчиков": 5000000,
+    "1,5 млн подписчиков": 1500000,
+    "1 milion de abonați": 1000000,
+    "1,2 milioane de abonați": 1200000,
+    "45 de mii de abonați": 45000,
+    "20 mii de urmăritori": 20000,
+}
+
+
+def test_audience_multiplier_may_be_a_word(conn):
+    query = "SELECT (extract_basic_fields(%s)->>'audience_size')::integer"
+    audiences = {text: one(conn, query, text) for text in SPELLED_AUDIENCES}
+    assert audiences == SPELLED_AUDIENCES
+    typed = {"1,2 млн": 1200000, "1.2 million": 1200000, "45 de mii": 45000}
+    query = "SELECT clean_audience(to_jsonb(%s::text))"  # the form takes them too
+    assert {value: one(conn, query, value) for value in typed} == typed
+
+
+def test_free_text_gives_basic_fields(conn):
+    text = (
+        "Hi! I'm Iron Wolf, my channel is https://www.youtube.com/@IronWolf/videos "
+        "with 120k subscribers. Write to iron.wolf@example.com."
+    )
+    assert one(conn, "SELECT extract_basic_fields(%s)", text) == {
+        "nickname": "IronWolf",
+        "platform": "youtube",
+        "channel_url": "https://www.youtube.com/@IronWolf/videos",
+        "contact": "iron.wolf@example.com",
+        "audience_size": 120000,
+        "audience_language": None,
+        "audience_country": None,
+        "offer": None,
+        "message_language": "en",
+    }
+
+
+def test_contact_is_a_handle_outside_the_links(conn):
+    text = "Канал t.me/BaronPlays и youtube.com/@BaronPlays, пишите @baron_manager."
+    fields = one(conn, "SELECT extract_basic_fields(%s)", text)
+    assert fields["channel_url"] == "t.me/BaronPlays"
+    assert fields["contact"] == "@baron_manager"
+
+
+def test_form_fields_are_taken_as_they_are(conn):
+    inbox_id = add_inbox(conn, "form", form_fields=FORM)
+    assert one(conn, "SELECT fields_from_inbox(%s)", inbox_id) == {
+        "nickname": "SteamWarden",
+        "platform": "youtube",
+        "channel_url": "https://www.youtube.com/@SteamWarden",
+        "contact": "steam.warden@example.com",
+        "audience_size": 120000,
+        "audience_language": "ru",
+        "audience_country": "MD",
+        "offer": "Sponsored integration in a weekly stream",
+        "message_language": "en",
+        "flag": None,
+    }
+
+
+def test_form_without_link_and_nickname_needs_manual_review(conn):
+    form = {"email": "pixel.bard@example.com", "audience_size": 22000}
+    fields = one(
+        conn, "SELECT fields_from_inbox(%s)", add_inbox(conn, "form", form_fields=form)
+    )
+    assert fields["flag"] == "manual_review"
+    assert fields["audience_size"] == 22000
+
+
+@pytest.mark.parametrize(
+    "channel, sender, contact",
+    [
+        ("telegram", {"telegram_user": "BaronPlays"}, "@BaronPlays"),
+        ("discord", {"discord_user": "baron.plays"}, "baron.plays"),
+        (
+            "email",
+            {"from": "Baron Plays <baron.plays@example.com>"},
+            "baron.plays@example.com",
+        ),
+    ],
+)
+def test_free_text_is_parsed_by_rules_with_the_sender_as_contact(
+    conn, channel, sender, contact
+):
+    text = "Salut! Am un canal twitch.tv/BaronPlays cu 45.000 de abonați, vreau o colaborare."
+    inbox_id = add_inbox(conn, channel, raw_text=text, form_fields=sender)
+    assert one(conn, "SELECT fields_from_inbox(%s)", inbox_id) == {
+        "nickname": "BaronPlays",
+        "platform": "twitch",
+        "channel_url": "twitch.tv/BaronPlays",
+        "contact": contact,
+        "audience_size": 45000,
+        "audience_language": None,
+        "audience_country": None,
+        "offer": None,
+        "message_language": "ro",
+        "flag": "manual_review",
+    }
+
+
+def test_ai_answer_is_cleaned(conn):
+    answer = {
+        "nickname": "  PixelBard ",
+        "platform": "Kick",
+        "channel_url": "kick.com/pixelbard",
+        "contact": "",
+        "audience_size": 22000,
+        "audience_language": "EN",
+        "audience_country": "gb",
+        "offer": "Review of the new kingdom",
+    }
+    assert one(conn, "SELECT validate_ai_fields(%s)", Jsonb(answer)) == {
+        "nickname": "PixelBard",
+        "platform": "other",
+        "channel_url": "kick.com/pixelbard",
+        "contact": None,
+        "audience_size": 22000,
+        "audience_language": "en",
+        "audience_country": "GB",
+        "offer": "Review of the new kingdom",
+    }
+
+
+def test_ai_values_outside_the_rules_become_null(conn):
+    answer = {
+        "nickname": "PixelBard",
+        "channel_url": "my channel",
+        "audience_size": -5,
+        "audience_language": "fr",
+        "audience_country": "GBR",
+    }
+    fields = one(conn, "SELECT validate_ai_fields(%s)", Jsonb(answer))
+    assert {key: value for key, value in fields.items() if value is not None} == {
+        "nickname": "PixelBard"
+    }
+    assert one(conn, "SELECT validate_ai_fields('{\"audience_size\": 12.5}')") is None
+
+
+def test_unusable_ai_answer_gives_null(conn):
+    assert one(conn, "SELECT validate_ai_fields(NULL)") is None
+    assert one(conn, "SELECT validate_ai_fields(%s)", Jsonb(["IronWolf"])) is None
+    assert one(conn, "SELECT validate_ai_fields(%s)", Jsonb({"nickname": " "})) is None
+
+
+RULES = {
+    "nickname": "BaronPlays",
+    "platform": "twitch",
+    "channel_url": "twitch.tv/BaronPlays",
+    "contact": "@BaronPlays",
+    "audience_size": 45000,
+    "audience_language": None,
+    "audience_country": None,
+    "offer": None,
+    "message_language": "ro",
+    "flag": "manual_review",
+}
+
+
+def test_ai_values_win_and_the_flag_drops(conn):
+    ai = {
+        "nickname": "Baron Plays",
+        "platform": "twitch",
+        "channel_url": None,
+        "contact": None,
+        "audience_size": 46000,
+        "audience_language": "ro",
+        "audience_country": "RO",
+        "offer": "Stream sponsorship",
+    }
+    assert one(conn, "SELECT merge_extracted(%s, %s)", Jsonb(RULES), Jsonb(ai)) == {
+        **RULES,
+        "nickname": "Baron Plays",
+        "audience_size": 46000,
+        "audience_language": "ro",
+        "audience_country": "RO",
+        "offer": "Stream sponsorship",
+        "flag": None,
+    }
+
+
+def test_merge_keeps_the_rules_without_ai_and_flags_missing_identity(conn):
+    assert one(conn, "SELECT merge_extracted(%s, NULL)", Jsonb(RULES)) == RULES
+    nameless = {**RULES, "nickname": None, "channel_url": None}
+    merged = one(
+        conn,
+        "SELECT merge_extracted(%s, %s)",
+        Jsonb(nameless),
+        Jsonb({"offer": "Shorts"}),
+    )
+    assert merged["flag"] == "manual_review"
+    assert merged["offer"] == "Shorts"
+
+
+def test_new_application_creates_a_partner(conn):
+    inbox_id = add_inbox(
+        conn, "form", raw_text="Hello from the form!", form_fields=FORM
+    )
+    result = register(conn, inbox_id)
+    assert result == {
+        "partner_id": result["partner_id"],
+        "is_repeat": False,
+        "already_registered": False,
+        "applications_count": 1,
+        "channels": ["form"],
+    }
+    row = partner(conn, result["partner_id"])
+    assert row["nickname"] == "SteamWarden"
+    assert row["channel_key"] == "youtube.com/@steamwarden"
+    assert row["contact_key"] == "steam.warden@example.com"
+    assert (row["platform"], row["audience_size"], row["flag"]) == (
+        "youtube",
+        120000,
+        None,
+    )
+    assert row["texts"] == "[form · 2026-12-19 10:00] Hello from the form!"
+    received = datetime(2026, 12, 19, 8, 0, tzinfo=timezone.utc)
+    assert row["first_application_at"] == row["last_application_at"] == received
+    inbox = conn.execute(
+        "SELECT partner_id, is_repeat FROM partner_inbox WHERE id = %s", (inbox_id,)
+    ).fetchone()
+    assert inbox == (result["partner_id"], False)
+
+
+def test_same_link_written_differently_is_one_partner(conn):
+    first = register(conn, add_inbox(conn, "form", form_fields=FORM))
+    text = "Hi again! youtube.com/@steamwarden/featured, any news?"
+    second = register(
+        conn, add_inbox(conn, "discord", text, {"discord_user": "steam_w"})
+    )
+    assert second["partner_id"] == first["partner_id"]
+    assert second["is_repeat"] is True
+
+
+def test_same_nickname_counts_only_on_a_known_platform(conn):
+    def register_form(**form) -> int:
+        return register(conn, add_inbox(conn, "form", form_fields=form))["partner_id"]
+
+    gear_queen = register_form(nickname="@Gear Queen", platform="twitch")
+    assert register_form(nickname="gearqueen", platform="Twitch") == gear_queen
+    assert register_form(nickname="gearqueen", platform="tiktok") != gear_queen
+    duke = register_form(nickname="Duke")
+    assert register_form(nickname="Duke") != duke  # platform unknown: not enough
+
+
+def test_same_contact_is_one_partner_and_fills_the_gaps(conn):
+    email = add_inbox(
+        conn,
+        "email",
+        "Hello! I'd like to collaborate.",
+        {"from": "<raven.ro@example.com>"},
+    )
+    first = register(conn, email)
+    assert partner(conn, first["partner_id"])["nickname"] == "raven.ro"
+    form = {
+        "nickname": "RavenRO",
+        "channel_url": "instagram.com/raven.ro",
+        "email": "Raven.RO@Example.com",
+    }
+    second = register(conn, add_inbox(conn, "form", form_fields=form))
+    assert second["partner_id"] == first["partner_id"]
+    row = partner(conn, first["partner_id"])
+    assert (row["nickname"], row["platform"]) == ("RavenRO", "instagram")
+    assert row["channel_key"] == "instagram.com/raven.ro"
+    assert row["contact"] == "raven.ro@example.com"  # the first contact stays
+
+
+def test_one_creator_in_three_channels_is_one_partner(conn):
+    form = add_inbox(conn, "form", "Hello from the form!", FORM, "2026-12-19 08:00+00")
+    discord = add_inbox(
+        conn,
+        "discord",
+        "Привет! Это SteamWarden, youtube.com/@SteamWarden. Форму уже заполнил.",
+        {"discord_user": "steamwarden"},
+        "2026-12-19 08:01+00",
+    )
+    email = add_inbox(
+        conn,
+        "email",
+        "Hi, SteamWarden here again. Did you get my form?",
+        {"from": "SteamWarden <steam.warden@example.com>"},
+        "2026-12-19 08:02+00",
+    )
+    results = [register(conn, inbox_id) for inbox_id in (form, discord, email)]
+    assert len({result["partner_id"] for result in results}) == 1
+    assert [result["is_repeat"] for result in results] == [False, True, True]
+    assert results[-1]["applications_count"] == 3
+    assert results[-1]["channels"] == ["form", "discord", "email"]
+    row = partner(conn, results[0]["partner_id"])
+    assert row["texts"].split("\n\n") == [
+        "[form · 2026-12-19 10:00] Hello from the form!",
+        "[discord · 2026-12-19 10:01] Привет! Это SteamWarden, youtube.com/@SteamWarden. "
+        "Форму уже заполнил.",
+        "[email · 2026-12-19 10:02] Hi, SteamWarden here again. Did you get my form?",
+    ]
+    assert row["last_application_at"] == datetime(
+        2026, 12, 19, 8, 2, tzinfo=timezone.utc
+    )
+
+
+def test_registration_is_idempotent(conn):
+    inbox_id = add_inbox(conn, "form", form_fields=FORM)
+    first = register(conn, inbox_id)
+    assert register(conn, inbox_id) == {**first, "already_registered": True}
+    assert one(conn, "SELECT applications_count FROM partners") == 1
+
+
+def test_parallel_applications_of_one_creator_wait_for_each_other(conn, db_url):
+    first = add_inbox(conn, "form", form_fields=FORM)
+    second = add_inbox(conn, "form", form_fields=FORM)
+    conn.commit()
+    register(conn, first)  # the transaction stays open and holds the lock
+    outcome = {}
+
+    def register_second() -> None:
+        try:
+            with connect(db_url) as other:
+                outcome["result"] = register(other, second)
+        except Exception as error:  # checked below, in the test's own thread
+            outcome["error"] = error
+
+    worker = threading.Thread(target=register_second)
+    worker.start()
+    worker.join(timeout=0.5)
+    assert worker.is_alive()  # waits until the first registration commits
+    conn.commit()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert outcome.get("error") is None
+    assert outcome["result"]["is_repeat"] is True
+    totals = conn.execute("SELECT count(*), max(applications_count) FROM partners")
+    assert totals.fetchone() == (1, 2)
+
+
+def test_claim_takes_new_applications_oldest_first(conn):
+    ids = [add_inbox(conn, "form", form_fields=FORM) for _ in range(3)]
+    claimed = conn.execute("SELECT id, status, attempts FROM claim_inbox(2)").fetchall()
+    assert claimed == [(ids[0], "processing", 1), (ids[1], "processing", 1)]
+    assert claim(conn) == [(ids[2], 1)]
+    assert claim(conn) == []
+
+
+def test_failed_application_waits_one_minute_per_attempt(conn):
+    inbox_id = add_inbox(conn, "form", form_fields=FORM)
+    fail = (
+        "UPDATE partner_inbox SET status = 'failed', attempts = %s, "
+        "claimed_at = now() - %s * interval '1 minute' WHERE id = %s"
+    )
+    conn.execute(fail, (3, 2, inbox_id))  # third attempt failed 2 minutes ago: wait
+    assert claim(conn) == []
+    conn.execute(fail, (3, 4, inbox_id))  # 4 minutes ago: try again
+    assert claim(conn) == [(inbox_id, 4)]
+    conn.execute(fail, (10, 60, inbox_id))  # ten attempts: give up
+    assert claim(conn) == []
+
+
+def test_application_stuck_in_processing_is_claimed_again(conn):
+    inbox_id = add_inbox(conn, "form", form_fields=FORM)
+    stuck = (
+        "UPDATE partner_inbox SET status = 'processing', attempts = 1, "
+        "claimed_at = now() - %s * interval '1 minute' WHERE id = %s"
+    )
+    conn.execute(stuck, (5, inbox_id))
+    assert claim(conn) == []
+    conn.execute(stuck, (11, inbox_id))
+    assert claim(conn) == [(inbox_id, 2)]
+
+
+def test_finish_marks_processed_or_failed(conn):
+    done, broken = add_inbox(conn, "form"), add_inbox(conn, "form")
+    finished = (
+        "SELECT status, error, processed_at IS NOT NULL FROM finish_inbox(%s, %s)"
+    )
+    assert conn.execute(finished, (done, None)).fetchone() == ("processed", None, True)
+    failed = conn.execute(finished, (broken, "Google Sheets: 503")).fetchone()
+    assert failed == ("failed", "Google Sheets: 503", False)
+
+
+def test_admin_is_alerted_once_per_application(conn):
+    inbox_id = add_inbox(conn, "form")
+    assert one(conn, "SELECT mark_inbox_alerted(%s)", inbox_id) is True
+    assert one(conn, "SELECT mark_inbox_alerted(%s)", inbox_id) is False
+
+
+def test_partners_are_marked_notified_once(conn, add_partner):
+    ids = [add_partner(nickname="IronWolf"), add_partner(nickname="GearQueen")]
+    assert one(conn, "SELECT mark_partner_notified(%s)", ids) == 2
+    assert one(conn, "SELECT mark_partner_notified(%s)", ids) == 0
+
+
+def test_n8n_app_can_run_the_intake(conn):
+    inbox_id = add_inbox(conn, "form", form_fields=FORM)
+    conn.execute("SET ROLE n8n_app")
+    assert claim(conn) == [(inbox_id, 1)]
+    assert register(conn, inbox_id)["is_repeat"] is False
+    conn.execute("SELECT finish_inbox(%s)", (inbox_id,))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        conn.execute("DELETE FROM partners")

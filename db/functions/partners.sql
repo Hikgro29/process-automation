@@ -1,0 +1,559 @@
+-- Partners module: every rule the n8n workflows rely on.
+-- n8n only calls these functions and moves data between services; the logic
+-- lives here, next to the data, and is covered by tests (tests/test_partner_*).
+-- simulator/db.py runs this file on every start, so each function is
+-- CREATE OR REPLACE. Pure functions are IMMUTABLE; those that build JSON or
+-- format dates are STABLE, because PostgreSQL's own JSON and date formatting is.
+
+-- ===========================================================================
+-- Links, nicknames, contacts, language
+-- ===========================================================================
+
+-- A link split into host and path. The host is lowercased and loses www., m.
+-- and mobile. and its aliases (telegram.me -> t.me, twitter.com -> x.com). The
+-- path keeps its case and loses the query, the fragment and trailing slashes:
+--   'HTTPS://www.YouTube.com/@IronWolf/videos?si=1' -> ('youtube.com', '@IronWolf/videos')
+-- The host is NULL when the text has no host with a dot, e.g. '@ironwolf'.
+CREATE OR REPLACE FUNCTION url_parts(url text, OUT host text, OUT path text)
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_rest text := regexp_replace(btrim(url), '^(https?:)?//', '', 'i');
+BEGIN
+    v_rest := regexp_replace(v_rest, '[?#].*$', '');
+    host := regexp_replace(lower(split_part(v_rest, '/', 1)), '^(www|m|mobile)\.', '');
+    host := CASE host WHEN 'telegram.me' THEN 't.me' WHEN 'twitter.com' THEN 'x.com' ELSE host END;
+    IF host !~ '^[^[:space:]./@]+(\.[^[:space:]./@]+)+$' THEN
+        host := NULL;
+    END IF;
+    path := regexp_replace(substr(v_rest, strpos(v_rest || '/', '/') + 1), '/+$', '');
+END
+$$;
+
+-- One key per channel, however the link was written:
+--   'https://www.YouTube.com/@IronWolf/videos?si=1' -> 'youtube.com/@ironwolf'
+--   'http://m.youtube.com/channel/UCAbC123'          -> 'youtube.com/channel/UCAbC123'
+--   'https://twitch.tv/GearQueen#about'              -> 'twitch.tv/gearqueen'
+-- NULL when there is no link, or the link names no channel (a video, a bare
+-- platform address): a wrong key would merge two different creators.
+CREATE OR REPLACE FUNCTION normalize_channel_url(url text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_host text;
+    v_path text;
+    v_part text[];
+BEGIN
+    SELECT p.host, p.path INTO v_host, v_path FROM url_parts(url) AS p;
+    IF v_host IS NULL THEN
+        RETURN NULL;
+    ELSIF v_host = 'youtube.com' THEN
+        -- Only the part that names the channel; tabs like /videos or /about go.
+        -- Channel ids (channel/UC...) are case-sensitive, handles and names are not.
+        v_part := regexp_match(v_path, '^(?:(@[^/]+)|(channel|c|user)/([^/]+))', 'i');
+        RETURN CASE
+            WHEN v_part IS NULL THEN NULL
+            WHEN v_part[1] IS NOT NULL THEN 'youtube.com/' || lower(v_part[1])
+            WHEN lower(v_part[2]) = 'channel' THEN 'youtube.com/channel/' || v_part[3]
+            ELSE 'youtube.com/' || lower(v_part[2] || '/' || v_part[3])
+        END;
+    ELSIF v_host = 'twitch.tv' THEN
+        -- The channel name is the first segment; twitch.tv/videos/<id> is a recording.
+        v_part := regexp_match(lower(v_path), '^([^/]+)');
+        RETURN CASE WHEN v_part[1] IS NULL OR v_part[1] = 'videos' THEN NULL
+                    ELSE 'twitch.tv/' || v_part[1] END;
+    ELSIF v_path = '' AND v_host IN ('tiktok.com', 'instagram.com', 't.me', 'x.com', 'youtu.be') THEN
+        RETURN NULL;  -- a bare platform address names the site, not a channel
+    ELSIF v_path = '' THEN
+        RETURN v_host;
+    END IF;
+    RETURN v_host || '/' || lower(v_path);
+END
+$$;
+
+-- The platform a link points to: 'youtube', 'twitch', 'tiktok', 'instagram',
+-- 'telegram' (t.me) or 'other'. NULL when there is no link.
+CREATE OR REPLACE FUNCTION platform_from_url(url text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN p.host IS NULL THEN NULL
+        WHEN p.host IN ('youtube.com', 'youtu.be') THEN 'youtube'
+        WHEN p.host = 'twitch.tv' THEN 'twitch'
+        WHEN p.host = 'tiktok.com' THEN 'tiktok'
+        WHEN p.host = 'instagram.com' THEN 'instagram'
+        WHEN p.host = 't.me' THEN 'telegram'
+        ELSE 'other'
+    END
+    FROM url_parts(url) AS p
+$$;
+
+-- The creator's handle in a profile link, as written:
+--   'https://www.youtube.com/@IronWolf/videos' -> 'IronWolf', 't.me/BaronPlays' -> 'BaronPlays'.
+-- NULL when the link holds no handle (a YouTube channel id, a post, a personal
+-- site): the handle becomes the nickname that duplicates are searched by.
+CREATE OR REPLACE FUNCTION handle_from_url(url text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT (regexp_match(p.path, CASE
+        WHEN p.host = 'youtube.com' THEN '^(?:@|(?:c|user)/)([^/]+)'
+        WHEN p.host = 'tiktok.com' THEN '^@([^/]+)'
+        WHEN p.host = 'twitch.tv' THEN '^(?!videos(?:/|$))([^/]+)'
+        WHEN p.host IN ('instagram.com', 't.me', 'x.com') THEN '^@?([^/]+)$'
+    END, 'i'))[1]
+    FROM url_parts(url) AS p
+$$;
+
+-- '@Iron Wolf ' -> 'ironwolf'. NULL when blank.
+CREATE OR REPLACE FUNCTION normalize_nickname(nickname text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT nullif(regexp_replace(lower(btrim(nickname)), '^@|[[:space:]]+', '', 'g'), '')
+$$;
+
+-- 'Iron.Wolf@Example.com' -> 'iron.wolf@example.com', '@BaronPlays' -> '@baronplays'.
+-- NULL when blank.
+CREATE OR REPLACE FUNCTION normalize_contact(contact text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT nullif(lower(btrim(contact)), '')
+$$;
+
+-- The language of a message: 'ru' for Cyrillic; 'ro' for Romanian diacritics,
+-- or for at least two common Romanian words typed without them; otherwise 'en'.
+-- NULL when there is no text.
+CREATE OR REPLACE FUNCTION detect_language(body text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN btrim(coalesce(body, '')) = '' THEN NULL
+        WHEN body ~ '[А-яЁё]' THEN 'ru'
+        WHEN lower(body) ~ '[ăâîșțşţ]' THEN 'ro'
+        WHEN (SELECT count(*)
+              FROM unnest(ARRAY['și', 'pentru', 'abonați', 'abonati', 'canal', 'colaborare',
+                                'salut', 'bună', 'buna', 'urmăritori']) AS word
+              WHERE lower(body) ~ ('\m' || word || '\M')) >= 2 THEN 'ro'
+        ELSE 'en'
+    END
+$$;
+
+-- ===========================================================================
+-- Audience size
+-- ===========================================================================
+
+-- How people write an amount, as a regular expression with two groups: the
+-- number ('120 000', '45.000', '1.2', '1,2', '120') and an optional multiplier:
+-- thousands ('k', 'к', 'тыс', 'mii', 'thousand') or millions ('m', 'mln',
+-- 'млн', 'million', 'миллиона', 'milioane'). Romanian puts 'de' before the
+-- multiplier from 20 on: '45 de mii'. Expects lowercase text.
+CREATE OR REPLACE FUNCTION amount_pattern() RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT '(\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+|\d+(?:[.,]\d+)?)'
+        || '(?:\s*(?:de\s+)?(k|к|тыс[[:alpha:]]*|mii|thousands?'
+        || '|m|mln|млн|million[[:alpha:]]*|миллион[[:alpha:]]*|milio[[:alpha:]]*)'
+        || '(?![[:alpha:]]))?'
+$$;
+
+-- The two groups of amount_pattern() as a number. Without a multiplier the
+-- separators group thousands ('45.000' -> 45000); with one, a single separator
+-- is a decimal point or comma ('1.2' + 'm' -> 1200000, '1,2' + 'миллиона' ->
+-- 1200000). NULL above two billion.
+CREATE OR REPLACE FUNCTION parse_amount(number_text text, multiplier text) RETURNS integer
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_value numeric;
+BEGIN
+    IF multiplier IS NULL OR number_text ~ '[^0-9].*[^0-9]' THEN
+        v_value := regexp_replace(number_text, '[^0-9]', '', 'g')::numeric;
+    ELSE
+        v_value := replace(number_text, ',', '.')::numeric;
+    END IF;
+    v_value := v_value * CASE
+        WHEN multiplier IS NULL THEN 1
+        WHEN multiplier IN ('m', 'mln', 'млн') OR multiplier ~ '^(million|миллион|milio)'
+            THEN 1000000
+        ELSE 1000
+    END;
+    RETURN CASE WHEN v_value <= 2000000000 THEN round(v_value)::integer END;
+END
+$$;
+
+-- The audience size written next to a word for subscribers or followers in
+-- ru, ro or en: '120k subscribers', '45.000 de abonați', 'Подписчиков: 15 тыс.'
+-- Up to two words may sit between the number and the word.
+CREATE OR REPLACE FUNCTION audience_from_text(body text) RETURNS integer
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_text text := lower(body);
+    v_word text := '(?:subscribers?|subs|followers?|подписчик[[:alpha:]]*|фол+овер[[:alpha:]]*'
+                   '|abona[țţt][[:alpha:]]*|urm[ăa]ritori[[:alpha:]]*)';
+    v_match text[];
+BEGIN
+    -- the number first: '120k subscribers', '45.000 de abonați'
+    v_match := regexp_match(v_text, '\m' || amount_pattern()
+                            || '\+?\.?\s+(?:[[:alpha:]]+\s+){0,2}' || v_word);
+    IF v_match IS NULL THEN
+        -- the word first: 'subscribers: 120k'
+        v_match := regexp_match(v_text, v_word || '[[:space:]:—–-]*' || amount_pattern());
+    END IF;
+    RETURN parse_amount(v_match[1], v_match[2]);
+END
+$$;
+
+-- An audience size from JSON: a whole number from 0, or text like '120000',
+-- '120 000' or '120k'. NULL for anything else.
+CREATE OR REPLACE FUNCTION clean_audience(value jsonb) RETURNS integer
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_match text[];
+BEGIN
+    IF jsonb_typeof(value) = 'number' THEN
+        RETURN CASE WHEN value::numeric BETWEEN 0 AND 2000000000
+                         AND value::numeric = trunc(value::numeric)
+                    THEN value::numeric::integer END;
+    ELSIF jsonb_typeof(value) = 'string' THEN
+        v_match := regexp_match(lower(btrim(value #>> '{}')), '^' || amount_pattern() || '$');
+        RETURN parse_amount(v_match[1], v_match[2]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- ===========================================================================
+-- Cleaning: the same rules for a form and for an AI answer
+-- ===========================================================================
+
+-- Trimmed text; NULL when blank.
+CREATE OR REPLACE FUNCTION clean_text(value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT nullif(btrim(value), '')
+$$;
+
+-- One of the platforms in the CRM; any other given value is 'other'.
+CREATE OR REPLACE FUNCTION clean_platform(value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN clean_text(value) IS NULL THEN NULL
+        WHEN lower(btrim(value)) IN ('youtube', 'twitch', 'tiktok', 'instagram', 'telegram')
+            THEN lower(btrim(value))
+        ELSE 'other'
+    END
+$$;
+
+-- A link must have a dot and no spaces.
+CREATE OR REPLACE FUNCTION clean_url(value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN btrim(value) ~ '^[^[:space:]]+\.[^[:space:]]+$' THEN btrim(value) END
+$$;
+
+-- 'ru', 'ro', 'en' or 'other'.
+CREATE OR REPLACE FUNCTION clean_language(value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN lower(btrim(value)) IN ('ru', 'ro', 'en', 'other') THEN lower(btrim(value)) END
+$$;
+
+-- A two-letter country code: 'md' -> 'MD'.
+CREATE OR REPLACE FUNCTION clean_country(value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN upper(btrim(value)) ~ '^[A-Z]{2}$' THEN upper(btrim(value)) END
+$$;
+
+-- ===========================================================================
+-- Fields of an application
+-- ===========================================================================
+
+-- What plain rules can find in a free-text application: the first channel
+-- link, its platform and handle, the first email or @handle, the audience
+-- size and the message language. The audience language, country and the
+-- offer need understanding of the text, so they stay NULL (the AI fills them).
+CREATE OR REPLACE FUNCTION extract_basic_fields(body text) RETURNS jsonb
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_text text := coalesce(body, '');
+    v_link text;
+    v_contact text;
+BEGIN
+    -- A link to a known platform, with or without https://, else any http(s) link.
+    -- The look-behind keeps emails and longer domains out: wolf@x.com, about.me.
+    v_link := coalesce(
+        (regexp_match(v_text, '(?<![[:alnum:]@./-])(?:https?://)?(?:(?:www|m|mobile)\.)?'
+            '(?:youtube\.com|youtu\.be|twitch\.tv|tiktok\.com|instagram\.com|t\.me'
+            '|telegram\.me|x\.com|twitter\.com)(?:/[^[:space:]]*)?', 'i'))[1],
+        (regexp_match(v_text, 'https?://[^[:space:]]+', 'i'))[1]);
+    -- The end of a sentence is not part of the link.
+    v_link := regexp_replace(v_link, '[.,;:!?)»"'']+$', '');
+    -- The first email, else the first @handle that is not inside a link.
+    v_contact := coalesce(
+        (regexp_match(v_text, '[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}'))[1],
+        (regexp_match(v_text, '(?:^|[[:space:](,;:])(@[[:alnum:]_](?:[[:alnum:]_.]*[[:alnum:]_])?)'))[1]);
+    RETURN jsonb_build_object(
+        'nickname', handle_from_url(v_link),
+        'platform', platform_from_url(v_link),
+        'channel_url', v_link,
+        'contact', v_contact,
+        'audience_size', audience_from_text(v_text),
+        'audience_language', NULL,
+        'audience_country', NULL,
+        'offer', NULL,
+        'message_language', detect_language(body));
+END
+$$;
+
+-- The fields of one inbox row before any AI, plus a flag:
+--   form: the form fields, cleaned; flag 'manual_review' only when neither the
+--         link nor the nickname was given;
+--   telegram, discord, email: extract_basic_fields() of the text, the sender
+--         as the contact when the text has none, and flag 'manual_review'.
+CREATE OR REPLACE FUNCTION fields_from_inbox(p_inbox_id bigint) RETURNS jsonb
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_inbox partner_inbox;
+    v_form jsonb;
+    v_fields jsonb;
+    v_sender text;
+BEGIN
+    SELECT * INTO v_inbox FROM partner_inbox WHERE id = p_inbox_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'partner_inbox row % does not exist', p_inbox_id;
+    END IF;
+    v_form := v_inbox.form_fields;
+    IF v_inbox.channel = 'form' THEN
+        v_fields := jsonb_build_object(
+            'nickname', clean_text(v_form->>'nickname'),
+            'platform', coalesce(clean_platform(v_form->>'platform'),
+                                 platform_from_url(clean_url(v_form->>'channel_url'))),
+            'channel_url', clean_url(v_form->>'channel_url'),
+            'contact', clean_text(v_form->>'email'),
+            'audience_size', clean_audience(v_form->'audience_size'),
+            'audience_language', clean_language(v_form->>'audience_language'),
+            'audience_country', clean_country(v_form->>'country'),
+            'offer', clean_text(v_form->>'offer'),
+            'message_language', detect_language(coalesce(clean_text(v_inbox.raw_text),
+                                                         v_form->>'offer')));
+        RETURN v_fields || jsonb_build_object('flag', CASE
+            WHEN v_fields->>'channel_url' IS NULL AND v_fields->>'nickname' IS NULL
+            THEN 'manual_review' END);
+    END IF;
+    -- Who sent the message, from the channel's own data
+    v_sender := CASE v_inbox.channel
+        WHEN 'email' THEN (regexp_match(v_form->>'from', '[^[:space:]<>"]+@[^[:space:]<>"]+'))[1]
+        WHEN 'telegram' THEN '@' || nullif(ltrim(btrim(v_form->>'telegram_user'), '@'), '')
+        WHEN 'discord' THEN clean_text(v_form->>'discord_user')
+    END;
+    v_fields := extract_basic_fields(v_inbox.raw_text);
+    RETURN v_fields || jsonb_build_object(
+        'contact', coalesce(v_fields->>'contact', v_sender),
+        'flag', 'manual_review');
+END
+$$;
+
+-- The AI answer, cleaned by the same rules as a form. NULL when the answer is
+-- unusable: not a JSON object, or nothing is left after cleaning.
+CREATE OR REPLACE FUNCTION validate_ai_fields(p_ai jsonb) RETURNS jsonb
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_fields jsonb;
+BEGIN
+    IF jsonb_typeof(p_ai) IS DISTINCT FROM 'object' THEN
+        RETURN NULL;
+    END IF;
+    v_fields := jsonb_build_object(
+        'nickname', clean_text(p_ai->>'nickname'),
+        'platform', clean_platform(p_ai->>'platform'),
+        'channel_url', clean_url(p_ai->>'channel_url'),
+        'contact', clean_text(p_ai->>'contact'),
+        'audience_size', clean_audience(p_ai->'audience_size'),
+        'audience_language', clean_language(p_ai->>'audience_language'),
+        'audience_country', clean_country(p_ai->>'audience_country'),
+        'offer', clean_text(p_ai->>'offer'));
+    RETURN CASE WHEN jsonb_strip_nulls(v_fields) = '{}' THEN NULL ELSE v_fields END;
+END
+$$;
+
+-- Rules and AI together: AI values win where they are not NULL, the message
+-- language stays from the rules. The flag drops, unless the link and the
+-- nickname are both still unknown. Without an AI answer: the rules as they are.
+CREATE OR REPLACE FUNCTION merge_extracted(p_rules jsonb, p_ai jsonb) RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+    SELECT CASE
+        WHEN p_ai IS NULL THEN p_rules
+        ELSE merged || jsonb_build_object('flag', CASE
+            WHEN merged->>'channel_url' IS NULL AND merged->>'nickname' IS NULL
+            THEN 'manual_review' END)
+    END
+    FROM (SELECT p_rules || jsonb_strip_nulls(p_ai - 'message_language' - 'flag') AS merged) AS m
+$$;
+
+-- ===========================================================================
+-- The inbox queue and registration
+-- ===========================================================================
+
+-- Take up to p_limit applications to process, oldest first:
+--   new ones;
+--   failed ones after a pause of `attempts` minutes, at most 10 attempts;
+--   'processing' ones claimed over 10 minutes ago: their run died halfway.
+-- SKIP LOCKED lets two dispatchers run at once without taking the same row.
+CREATE OR REPLACE FUNCTION claim_inbox(p_limit integer DEFAULT 10) RETURNS SETOF partner_inbox
+LANGUAGE sql AS $$
+    WITH due AS (
+        SELECT id FROM partner_inbox
+        WHERE status = 'new'
+           OR (status = 'failed' AND attempts < 10
+               AND claimed_at < now() - attempts * interval '1 minute')
+           OR (status = 'processing' AND claimed_at < now() - interval '10 minutes')
+        ORDER BY id
+        LIMIT p_limit
+        FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+        UPDATE partner_inbox AS i
+        SET status = 'processing', attempts = i.attempts + 1, claimed_at = now()
+        FROM due
+        WHERE i.id = due.id
+        RETURNING i.*
+    )
+    SELECT * FROM claimed ORDER BY id
+$$;
+
+-- What register_application() returns.
+CREATE OR REPLACE FUNCTION application_result(p_partner partners, p_is_repeat boolean,
+                                              p_already_registered boolean) RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object(
+        'partner_id', p_partner.id,
+        'is_repeat', p_is_repeat,
+        'already_registered', p_already_registered,
+        'applications_count', p_partner.applications_count,
+        'channels', to_jsonb(p_partner.channels))
+$$;
+
+-- Register one application: find the creator among the partners or add them.
+-- Duplicates are searched by the channel link, then by the nickname on the same
+-- known platform, then by the contact. A repeat adds the channel, the text and
+-- the fields the partner was missing; it never overwrites what is there.
+-- Safe to call again for the same inbox row: it changes nothing the second time.
+CREATE OR REPLACE FUNCTION register_application(p_inbox_id bigint, p_fields jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_inbox        partner_inbox;
+    v_partner      partners;
+    v_url          text := clean_text(p_fields->>'channel_url');
+    v_channel_key  text := normalize_channel_url(v_url);
+    v_nickname     text := coalesce(clean_text(p_fields->>'nickname'), handle_from_url(v_url));
+    v_nickname_key text := normalize_nickname(v_nickname);
+    v_contact      text := clean_text(p_fields->>'contact');
+    v_contact_key  text := normalize_contact(v_contact);
+    v_platform     text := coalesce(clean_text(p_fields->>'platform'), platform_from_url(v_url), 'other');
+    v_entry        text;
+    v_is_repeat    boolean;
+    v_take_channel boolean;
+BEGIN
+    -- One registration at a time: two applications of one creator arriving
+    -- together must not both decide that the creator is new.
+    PERFORM pg_advisory_xact_lock(hashtext('register_application'));
+
+    SELECT * INTO v_inbox FROM partner_inbox WHERE id = p_inbox_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'partner_inbox row % does not exist', p_inbox_id;
+    END IF;
+    IF v_inbox.partner_id IS NOT NULL THEN
+        SELECT * INTO v_partner FROM partners WHERE id = v_inbox.partner_id;
+        RETURN application_result(v_partner, v_inbox.is_repeat, true);
+    END IF;
+
+    -- '[discord · 2026-12-19 10:01] Hi! ...' in studio time
+    v_entry := rtrim(format('[%s · %s] %s', v_inbox.channel,
+        to_char(v_inbox.received_at AT TIME ZONE 'Europe/Chisinau', 'YYYY-MM-DD HH24:MI'),
+        v_inbox.raw_text));
+
+    SELECT * INTO v_partner FROM partners WHERE channel_key = v_channel_key;
+    IF v_partner.id IS NULL AND v_nickname_key IS NOT NULL AND v_platform <> 'other' THEN
+        SELECT * INTO v_partner FROM partners
+        WHERE nickname_key = v_nickname_key AND platform = v_platform
+        ORDER BY id LIMIT 1;
+    END IF;
+    IF v_partner.id IS NULL AND v_contact_key IS NOT NULL THEN
+        SELECT * INTO v_partner FROM partners
+        WHERE contact_key = v_contact_key
+        ORDER BY id LIMIT 1;
+    END IF;
+    v_is_repeat := v_partner.id IS NOT NULL;
+
+    IF v_is_repeat THEN
+        -- The link becomes the key only if the partner has none and nobody else holds it.
+        v_take_channel := v_partner.channel_key IS NULL AND v_channel_key IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM partners WHERE channel_key = v_channel_key);
+        UPDATE partners SET
+            -- a nickname made up from the contact gives way to a real one
+            nickname = CASE WHEN nickname_key IS NULL AND v_nickname_key IS NOT NULL
+                            THEN v_nickname ELSE nickname END,
+            nickname_key = coalesce(nickname_key, v_nickname_key),
+            platform = CASE WHEN platform = 'other' THEN v_platform ELSE platform END,
+            channel_url = CASE WHEN v_take_channel THEN v_url ELSE coalesce(channel_url, v_url) END,
+            channel_key = CASE WHEN v_take_channel THEN v_channel_key ELSE channel_key END,
+            contact = coalesce(contact, v_contact),
+            contact_key = coalesce(contact_key, v_contact_key),
+            audience_size = coalesce(audience_size, (p_fields->>'audience_size')::integer),
+            audience_language = coalesce(audience_language, p_fields->>'audience_language'),
+            audience_country = coalesce(audience_country, p_fields->>'audience_country'),
+            offer = coalesce(offer, p_fields->>'offer'),
+            message_language = coalesce(message_language, p_fields->>'message_language'),
+            channels = CASE WHEN v_inbox.channel = ANY (channels) THEN channels
+                            ELSE channels || v_inbox.channel END,
+            applications_count = applications_count + 1,
+            texts = texts || E'\n\n' || v_entry,
+            first_application_at = least(first_application_at, v_inbox.received_at),
+            last_application_at = greatest(last_application_at, v_inbox.received_at),
+            updated_at = now()
+        WHERE id = v_partner.id
+        RETURNING * INTO v_partner;
+    ELSE
+        INSERT INTO partners (
+            nickname, nickname_key, platform, channel_url, channel_key, contact, contact_key,
+            audience_size, audience_language, audience_country, offer, message_language,
+            channels, applications_count, texts, flag, first_application_at, last_application_at)
+        VALUES (
+            -- no nickname: the name part of the contact, else a placeholder
+            coalesce(v_nickname, nullif(split_part(ltrim(v_contact, '@'), '@', 1), ''),
+                     'unknown-' || p_inbox_id),
+            v_nickname_key, v_platform, v_url, v_channel_key, v_contact, v_contact_key,
+            (p_fields->>'audience_size')::integer, p_fields->>'audience_language',
+            p_fields->>'audience_country', p_fields->>'offer', p_fields->>'message_language',
+            ARRAY[v_inbox.channel], 1, v_entry, p_fields->>'flag',
+            v_inbox.received_at, v_inbox.received_at)
+        RETURNING * INTO v_partner;
+    END IF;
+
+    UPDATE partner_inbox SET partner_id = v_partner.id, is_repeat = v_is_repeat
+    WHERE id = p_inbox_id;
+    RETURN application_result(v_partner, v_is_repeat, false);
+END
+$$;
+
+-- Close one inbox row: 'processed', or 'failed' with the error; a failed row
+-- is claimed again later (see claim_inbox). A blank error counts as success.
+CREATE OR REPLACE FUNCTION finish_inbox(p_inbox_id bigint, p_error text DEFAULT NULL)
+RETURNS partner_inbox
+LANGUAGE sql AS $$
+    UPDATE partner_inbox SET
+        status = CASE WHEN clean_text(p_error) IS NULL THEN 'processed' ELSE 'failed' END,
+        processed_at = CASE WHEN clean_text(p_error) IS NULL THEN now() ELSE processed_at END,
+        error = clean_text(p_error)
+    WHERE id = p_inbox_id
+    RETURNING *
+$$;
+
+-- True only the first time: the admin gets one alert per application.
+CREATE OR REPLACE FUNCTION mark_inbox_alerted(p_inbox_id bigint) RETURNS boolean
+LANGUAGE sql AS $$
+    WITH marked AS (
+        UPDATE partner_inbox SET alerted_at = now()
+        WHERE id = p_inbox_id AND alerted_at IS NULL
+        RETURNING 1
+    )
+    SELECT EXISTS (SELECT 1 FROM marked)
+$$;
+
+-- The managers heard about these partners (hot alert or morning digest).
+-- Returns how many were marked now; already marked ones are left alone.
+CREATE OR REPLACE FUNCTION mark_partner_notified(p_partner_ids bigint[]) RETURNS integer
+LANGUAGE sql AS $$
+    WITH marked AS (
+        UPDATE partners SET notified_at = now()
+        WHERE id = ANY (p_partner_ids) AND notified_at IS NULL
+        RETURNING 1
+    )
+    SELECT count(*)::integer FROM marked
+$$;

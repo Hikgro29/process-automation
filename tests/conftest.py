@@ -34,3 +34,22 @@ def conn(db_url):
     finally:
         connection.rollback()
         connection.close()
+
+
+@pytest.fixture
+def add_partner(conn):
+    """Insert a partner directly; columns that are not given get simple defaults."""
+
+    def add(**columns) -> int:
+        row = {
+            "nickname": "IronWolf",
+            "first_application_at": "2026-12-18 08:00+00",
+            "last_application_at": "2026-12-18 08:00+00",
+            **columns,
+        }
+        names = ", ".join(row)
+        values = ", ".join(f"%({name})s" for name in row)
+        query = f"INSERT INTO partners ({names}) VALUES ({values}) RETURNING id"
+        return conn.execute(query, row).fetchone()[0]
+
+    return add
