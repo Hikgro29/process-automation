@@ -3,6 +3,8 @@
 Usage:
     python -m simulator.demo partner-send --channel form|discord|email [--seed N]
     python -m simulator.demo partner-multichannel
+    python -m simulator.demo partner-stream [--count 12] [--interval 3]
+    python -m simulator.demo partner-digest-now
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import argparse
 import json
 import os
 import random
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -23,8 +26,10 @@ from psycopg.rows import dict_row
 from simulator.applications import (
     CHANNELS,
     PLATFORM_NAMES,
+    CreatorProfile,
     build_creator,
     build_intake_payload,
+    make_creator,
     render_application,
 )
 from simulator.db import connect
@@ -84,6 +89,38 @@ MULTICHANNEL_SEED = 2026
 SEND_PAUSE_S = 5
 PROCESS_TIMEOUT_S = 120
 POLL_S = 2
+
+# partner-stream: new creators write one after another through all three
+# channels in all three languages (see stream_plan).
+STREAM_COUNT = 12
+STREAM_INTERVAL_S = 3
+STREAM_MIN_COUNT = 5
+STREAM_LANGUAGES = ("ru", "ro", "en")
+STREAM_CHANNELS = ("discord", "email", "form")  # new creators take them in turn
+STREAM_REPEATED = 2  # index of the first new creator: they write again at the end
+STREAM_LABELS = {
+    "hot": "hot",
+    "no_audience": "no audience",
+    "new": "",
+    "repeat": "writes again",
+}
+
+# partner-digest-now runs "Partners · Morning digest" with the n8n CLI, which
+# starts at the workflow's "Run now" trigger. The CLI starts a second n8n in the
+# container. Its task broker, which runs the Code nodes, needs a port of its
+# own: the running n8n holds the default 5679.
+DIGEST_WORKFLOW_ID = "ckPartnersDigest"
+N8N_EXECUTE = (
+    "docker",
+    "compose",
+    "exec",
+    "-T",
+    "-e",
+    "N8N_RUNNERS_BROKER_PORT=5690",
+    "n8n",
+    "n8n",
+    "execute",
+)
 
 
 def message_id(channel: str, rng: random.Random) -> str:
@@ -158,6 +195,25 @@ def free_nickname(base: str, taken_keys: set[str]) -> str:
         number += 1
         nickname = f"{base}{number}"
     return nickname
+
+
+def plural(count: int, noun: str) -> str:
+    """'1 check', '3 checks'."""
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def report(command: str, results: list[tuple[str, str | None]]) -> None:
+    """Print a PASS or FAIL line per check, then the verdict; exit 1 on a failure."""
+    for check, problem in results:
+        print(
+            f"{'FAIL' if problem else 'PASS'}  {check}"
+            + (f": {problem}" if problem else "")
+        )
+    failed = sum(1 for _, problem in results if problem)
+    if failed:
+        print(f"{command}: FAIL ({failed} of {plural(len(results), 'check')} failed)")
+        raise SystemExit(1)
+    print(f"{command}: PASS ({plural(len(results), 'check')})")
 
 
 def multichannel_results(rows: dict) -> list[tuple[str, str | None]]:
@@ -248,10 +304,12 @@ def multichannel_rows(conn, inbox_ids: list[int]) -> dict:
     }
 
 
-def wait_until_processed(conn, inbox_ids: list[int]) -> float:
+def wait_until_processed(
+    conn, inbox_ids: list[int], timeout_s: float = PROCESS_TIMEOUT_S
+) -> float:
     """Poll the inbox until every row is processed or the time is up; seconds waited."""
     started = time.monotonic()
-    while time.monotonic() - started < PROCESS_TIMEOUT_S:
+    while time.monotonic() - started < timeout_s:
         done = conn.execute(
             "SELECT count(*) AS n FROM partner_inbox WHERE id = ANY(%s) AND status = 'processed'",
             (inbox_ids,),
@@ -313,16 +371,331 @@ def partner_multichannel() -> None:
         waited = wait_until_processed(conn, inbox_ids)
         print(f"  {waited:.0f} s")
         results = multichannel_results(multichannel_rows(conn, inbox_ids))
-    for check, problem in results:
-        print(
-            f"{'FAIL' if problem else 'PASS'}  {check}"
-            + (f": {problem}" if problem else "")
+    report("partner-multichannel", results)
+
+
+def stream_plan(count: int) -> list[tuple[str, str, str]]:
+    """Each application of partner-stream as (kind, channel, language), in order.
+
+    hot          the first one and the next to last: a hot creator, through the form;
+    no_audience  the second: the form without the audience size (flag clarify);
+    new          the rest: discord, email and form in turn; the language shifts
+                 every round, so each channel gets each language;
+    repeat       the last: the first new creator (index STREAM_REPEATED)
+                 writes again through the next channel.
+    Hot creators use the form: there the rules get the audience language and
+    country as fields. From free text the rules read only the link and the
+    numbers, so a hot creator writing through Discord or email scores 40: warm.
+    """
+    if count < STREAM_MIN_COUNT:
+        raise ValueError(
+            f"partner-stream needs at least {STREAM_MIN_COUNT} applications"
         )
-    failed = sum(1 for _, problem in results if problem)
-    if failed:
-        print(f"partner-multichannel: FAIL ({failed} of {len(results)} checks failed)")
-        raise SystemExit(1)
-    print(f"partner-multichannel: PASS ({len(results)} checks)")
+    kinds = ["hot", "no_audience"] + ["new"] * (count - 4) + ["hot", "repeat"]
+    plan: list[tuple[str, str, str]] = []
+    turn = 0
+    for index, kind in enumerate(kinds):
+        if kind == "repeat":
+            _, first_channel, language = plan[STREAM_REPEATED]
+            next_index = STREAM_CHANNELS.index(first_channel) + 1
+            channel = STREAM_CHANNELS[next_index % len(STREAM_CHANNELS)]
+        elif kind == "new":
+            channel = STREAM_CHANNELS[turn % len(STREAM_CHANNELS)]
+            shift = turn // len(STREAM_CHANNELS)
+            language = STREAM_LANGUAGES[(turn + shift) % len(STREAM_LANGUAGES)]
+            turn += 1
+        else:
+            channel = "form"
+            language = STREAM_LANGUAGES[index % len(STREAM_LANGUAGES)]
+        plan.append((kind, channel, language))
+    return plan
+
+
+def new_creator(
+    rng: random.Random, taken: set[str], message_language: str, hot: bool
+) -> CreatorProfile:
+    """A made-up creator whose nickname nobody has: draw again while it is taken.
+
+    taken holds lowercase nicknames: partners.nickname_key and the creators of
+    this run. A taken nickname would merge the application with that partner.
+    The new nickname is added to taken.
+    """
+    creator = make_creator(rng, message_language=message_language, hot=hot)
+    while creator.nickname.lower() in taken:
+        creator = make_creator(rng, message_language=message_language, hot=hot)
+    taken.add(creator.nickname.lower())
+    return creator
+
+
+def stream_results(rows: dict) -> list[tuple[str, str | None]]:
+    """Each check of partner-stream: what it checks and the problem, or None.
+
+    rows: {"inbox": [{"id", "channel", "status", "partner_id"}, ...],
+           "partners": [{"id", "nickname", "channels", "applications_count",
+                         "category", "flag", "manager", "notified_at"}, ...],
+           "repeat": [inbox id of the first application, inbox id of the repeat],
+           "no_audience": inbox id of the application without the audience}
+    """
+    inbox, partners = rows["inbox"], rows["partners"]
+    by_id = {partner["id"]: partner for partner in partners}
+    partner_of = {row["id"]: by_id.get(row["partner_id"]) for row in inbox}
+    results: list[tuple[str, str | None]] = []
+
+    def check(name: str, ok: bool, problem: str) -> None:
+        results.append((name, None if ok else problem))
+
+    waiting = [
+        f"#{row['id']} {row['status']}" for row in inbox if row["status"] != "processed"
+    ]
+    check(
+        f"{plural(len(inbox), 'application')} processed",
+        not waiting,
+        f"not processed: {', '.join(waiting)}",
+    )
+
+    first, again = (partner_of.get(inbox_id) for inbox_id in rows["repeat"])
+    if first is None or again is None:
+        merged, problem = False, "an application has no partner"
+    elif first is not again:
+        merged, problem = False, f"two partners: #{first['id']} and #{again['id']}"
+    else:
+        merged = first["applications_count"] == 2
+        problem = f"applications_count = {first['applications_count']}"
+    check(
+        f"the repeat merged: {first['nickname']} ({', '.join(first['channels'])})"
+        if merged and first
+        else "the repeat merged",
+        merged,
+        problem,
+    )
+
+    no_manager = [partner["nickname"] for partner in partners if not partner["manager"]]
+    check(
+        "every partner has a manager",
+        not no_manager,
+        f"no manager: {', '.join(no_manager)}",
+    )
+
+    hot = [partner for partner in partners if partner["category"] == "hot"]
+    not_told = [
+        partner["nickname"] for partner in hot if partner["notified_at"] is None
+    ]
+    check(
+        "hot partners notified at once"
+        + (f": {', '.join(partner['nickname'] for partner in hot)}" if hot else ""),
+        len(hot) >= 2 and not not_told,
+        f"not notified: {', '.join(not_told)}"
+        if not_told
+        else f"{plural(len(hot), 'hot partner')}, expected at least 2",
+    )
+
+    later = [partner for partner in partners if partner["category"] in ("warm", "cold")]
+    told = [partner["nickname"] for partner in later if partner["notified_at"]]
+    check(
+        f"warm and cold wait for the digest: {plural(len(later), 'partner')}",
+        not told,
+        f"already notified: {', '.join(told)}",
+    )
+
+    partner = partner_of.get(rows["no_audience"])
+    check(
+        f"no audience: flag clarify ({partner['nickname']})"
+        if partner
+        else "no audience: flag clarify",
+        partner is not None and partner["flag"] == "clarify",
+        f"flag {partner['flag'] or 'empty'}"
+        if partner
+        else "the application has no partner",
+    )
+    return results
+
+
+def check_stream(rows: dict) -> list[str]:
+    """The problems of a partner-stream run; an empty list means success."""
+    return [problem for _, problem in stream_results(rows) if problem]
+
+
+def stream_rows(conn, plan: list[tuple[str, str, str]], inbox_ids: list[int]) -> dict:
+    """What partner-stream checks, read from the database."""
+    inbox = conn.execute(
+        "SELECT id, channel, status, partner_id FROM partner_inbox "
+        "WHERE id = ANY(%s) ORDER BY id",
+        (inbox_ids,),
+    ).fetchall()
+    partner_ids = sorted({row["partner_id"] for row in inbox if row["partner_id"]})
+    partners = conn.execute(
+        "SELECT id, nickname, channels, applications_count, score, category, flag, "
+        "manager, notified_at FROM partners WHERE id = ANY(%s) ORDER BY id",
+        (partner_ids,),
+    ).fetchall()
+    kinds = [kind for kind, _, _ in plan]
+    return {
+        "inbox": inbox,
+        "partners": partners,
+        "repeat": [inbox_ids[STREAM_REPEATED], inbox_ids[kinds.index("repeat")]],
+        "no_audience": inbox_ids[kinds.index("no_audience")],
+    }
+
+
+def stream_table(partners: list[dict]) -> list[str]:
+    """The partners of a partner-stream run, one line each."""
+    lines = [
+        f"{'Nickname':<20} {'Channels':<16} {'Score':>5}  {'Category':<8}  "
+        f"{'Manager':<15} Flag"
+    ]
+    for partner in partners:
+        score = "—" if partner["score"] is None else partner["score"]
+        lines.append(
+            f"{partner['nickname']:<20} {', '.join(partner['channels']):<16} "
+            f"{score:>5}  {partner['category'] or '—':<8}  "
+            f"{partner['manager'] or '—':<15} {partner['flag'] or ''}"
+        )
+    return lines
+
+
+def partner_stream(count: int, interval: float) -> None:
+    token = intake_token()
+    plan = stream_plan(count)
+    rng = random.Random(time.time_ns())  # new creators on every run
+    with connect() as conn:
+        conn.autocommit = True
+        conn.row_factory = dict_row
+        taken = {
+            row["nickname_key"]
+            for row in conn.execute(
+                "SELECT nickname_key FROM partners WHERE nickname_key IS NOT NULL"
+            )
+        }
+        creators: list[CreatorProfile] = []
+        for kind, _, language in plan:
+            if kind == "repeat":
+                creators.append(creators[STREAM_REPEATED])
+            else:
+                creators.append(new_creator(rng, taken, language, hot=kind == "hot"))
+        print(f"partner-stream: {count} applications, {interval:g} s apart.")
+        inbox_ids = []
+        for seq, ((kind, channel, _), creator) in enumerate(
+            zip(plan, creators), start=1
+        ):
+            if seq > 1:
+                time.sleep(interval)
+            application = render_application(
+                rng,
+                creator,
+                channel,
+                datetime.now(timezone.utc),
+                seq,
+                include_audience=kind != "no_audience",
+            )
+            answer = send_application(application.to_payload(), token)
+            inbox_ids.append(answer["inbox_id"])
+            print(
+                f"  {seq:>2}  {channel:<8}{creator.message_language}  "
+                f"{creator.nickname:<20}{STREAM_LABELS[kind]:<14}"
+                f"inbox #{answer['inbox_id']}"
+            )
+        timeout_s = count * 10 + 60
+        print(f"Waiting for processing (up to {timeout_s} s)...")
+        waited = wait_until_processed(conn, inbox_ids, timeout_s)
+        print(f"  {waited:.0f} s")
+        rows = stream_rows(conn, plan, inbox_ids)
+    print("\n".join(stream_table(rows["partners"])))
+    report("partner-stream", stream_results(rows))
+
+
+def run_workflow(workflow_id: str) -> None:
+    """Run a workflow now with the n8n CLI and wait until it ends."""
+    result = subprocess.run(
+        [*N8N_EXECUTE, f"--id={workflow_id}", "--rawOutput"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        # The output holds the whole run, Telegram answers included; show only
+        # the error, which comes last.
+        lines = [line for line in (result.stdout + result.stderr).splitlines() if line]
+        raise SystemExit(
+            f"n8n execute --id={workflow_id} failed: "
+            f"{lines[-1] if lines else 'no output'}\n"
+            f"See {N8N_URL}/workflow/{workflow_id}/executions"
+        )
+
+
+def digest_results(rows: dict) -> list[tuple[str, str | None]]:
+    """Each check of partner-digest-now: what it checks and the problem, or None.
+
+    rows: {"waiting": [{"partner_id", "manager"}, ...]  (partner_digest() before the run),
+           "notified": [ids of the waiting partners that have notified_at now],
+           "log": [{"entity_id", "result"}, ...]}  (digest_sent rows of the run)
+    """
+    waiting, log = rows["waiting"], rows["log"]
+    if not waiting:
+        skipped = any(row["result"] == "skipped" for row in log)
+        return [
+            (
+                "nothing waited: digest_sent skipped",
+                None if skipped else "no digest_sent row with the result skipped",
+            )
+        ]
+    notified = set(rows["notified"])
+    missing = [
+        str(row["partner_id"]) for row in waiting if row["partner_id"] not in notified
+    ]
+    managers = sorted({row["manager"] or "" for row in waiting})
+    sent = {row["entity_id"] or "" for row in log if row["result"] == "ok"}
+    unsent = [manager for manager in managers if manager not in sent]
+    names = ", ".join(manager or "no manager" for manager in managers)
+    return [
+        (
+            f"{plural(len(waiting), 'waiting application')} marked as notified",
+            f"not marked: {', '.join(missing)}" if missing else None,
+        ),
+        (
+            f"digest_sent for {names}",
+            f"no digest_sent for {', '.join(manager or 'no manager' for manager in unsent)}"
+            if unsent
+            else None,
+        ),
+    ]
+
+
+def check_digest(rows: dict) -> list[str]:
+    """The problems of a partner-digest-now run; an empty list means success."""
+    return [problem for _, problem in digest_results(rows) if problem]
+
+
+def partner_digest_now() -> None:
+    with connect() as conn:
+        conn.autocommit = True
+        conn.row_factory = dict_row
+        waiting = conn.execute(
+            "SELECT partner_id, manager FROM partner_digest()"
+        ).fetchall()
+        started = conn.execute("SELECT now() AS moment").fetchone()["moment"]
+        per_manager: dict[str, int] = {}
+        for row in waiting:
+            name = row["manager"] or "no manager"
+            per_manager[name] = per_manager.get(name, 0) + 1
+        managers = ", ".join(f"{name} {n}" for name, n in sorted(per_manager.items()))
+        print(
+            f"Waiting for the digest: {plural(len(waiting), 'warm or cold application')}"
+            + (f" ({managers})." if managers else ".")
+        )
+        print('Running "Partners · Morning digest" now (n8n execute)...')
+        run_workflow(DIGEST_WORKFLOW_ID)
+        notified = conn.execute(
+            "SELECT id FROM partners WHERE id = ANY(%s) AND notified_at IS NOT NULL",
+            ([row["partner_id"] for row in waiting],),
+        ).fetchall()
+        log = conn.execute(
+            "SELECT entity_id, result FROM automation_log "
+            "WHERE workflow = 'partners-digest' AND action = 'digest_sent' "
+            "AND logged_at >= %s ORDER BY id",
+            (started,),
+        ).fetchall()
+    rows = {"waiting": waiting, "notified": [row["id"] for row in notified], "log": log}
+    report("partner-digest-now", digest_results(rows))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -339,11 +712,37 @@ def main(argv: list[str] | None = None) -> None:
         "partner-multichannel",
         help="one hot creator writes through three channels; check the merge",
     )
+    stream = commands.add_parser(
+        "partner-stream",
+        help="new creators write one after another; hot ones are announced at once",
+    )
+    stream.add_argument(
+        "--count",
+        type=int,
+        default=STREAM_COUNT,
+        help=f"applications to send, at least {STREAM_MIN_COUNT}",
+    )
+    stream.add_argument(
+        "--interval",
+        type=float,
+        default=STREAM_INTERVAL_S,
+        help="seconds between applications",
+    )
+    commands.add_parser(
+        "partner-digest-now",
+        help="send the morning digest now; check that the waiting applications are marked",
+    )
     args = parser.parse_args(argv)
+    if args.command == "partner-stream" and args.count < STREAM_MIN_COUNT:
+        parser.error(f"--count must be at least {STREAM_MIN_COUNT}")
     if args.command == "partner-send":
         partner_send(args.channel, args.seed)
-    else:
+    elif args.command == "partner-multichannel":
         partner_multichannel()
+    elif args.command == "partner-stream":
+        partner_stream(args.count, args.interval)
+    else:
+        partner_digest_now()
 
 
 if __name__ == "__main__":

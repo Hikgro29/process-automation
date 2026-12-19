@@ -1,0 +1,930 @@
+{
+  "connections": {
+    "Applications": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Sync",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Compose reminder": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Due": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Compose reminder",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every hour": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "First responses": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write first response",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Head": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Due",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Load",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "In work": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write load",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Load": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "In work",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log synced": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "First responses",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Managers",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Managers": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Head",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log reminder",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Applications",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Sync": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log synced",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPartnersDeadln",
+  "name": "Partners · Deadlines",
+  "nodes": [
+    {
+      "id": "7ebe4e79-c42d-4d4a-8266-efabc64cfd66",
+      "name": "Run now",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "7334a2e2-2873-44d3-a004-1a02dd78ce55",
+      "name": "Every hour",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "5 * * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "96f4dac0-1d07-437c-a16a-c69add1f1b84",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "4292e4c6-59a2-489f-8a59-a54e278bf1a1",
+      "maxTries": 3,
+      "name": "Applications",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.partners_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        }
+      },
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "fc915a59-56bf-48cf-a7d6-d23fc9b3c63a",
+      "name": "Collect",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "rows"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "7e0c8902-4721-429e-bea3-a1a1c91543cc",
+      "maxTries": 3,
+      "name": "Sync",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.rows)] }}"
+        },
+        "query": "SELECT sync_partner_statuses($1::jsonb) AS r"
+      },
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "c3707c7f-7adb-4c04-b675-6de72970e9d5",
+      "maxTries": 3,
+      "name": "Log synced",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-control', 'partners', String($json.r.updated), 'synced', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "637d5c88-7a00-4aa8-9f06-850bd6555502",
+      "name": "First responses",
+      "parameters": {
+        "jsCode": "// The partners whose status left \"new\" in this sync, one item each:\n// {\"Partner ID\": 12, \"First response\": \"2026-12-19 10:05\"}.\nreturn $('Sync').first().json.r.first_responses.map((row) => ({ json: row }));\n"
+      },
+      "position": [
+        1320,
+        -200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "7b807956-21c7-4ee5-a050-a7be524ee200",
+      "maxTries": 3,
+      "name": "Write first response",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "Partner ID"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Partner ID",
+              "id": "Partner ID",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Nickname",
+              "id": "Nickname",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Platform",
+              "id": "Platform",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Channel",
+              "id": "Channel",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Audience",
+              "id": "Audience",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Audience language",
+              "id": "Audience language",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Country",
+              "id": "Country",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Offer",
+              "id": "Offer",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Channels",
+              "id": "Channels",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Applications",
+              "id": "Applications",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Score",
+              "id": "Score",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Score breakdown",
+              "id": "Score breakdown",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Category",
+              "id": "Category",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Flag",
+              "id": "Flag",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Manager",
+              "id": "Manager",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Status",
+              "id": "Status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "First application",
+              "id": "First application",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Last application",
+              "id": "Last application",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "First response",
+              "id": "First response",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Partner code",
+              "id": "Partner code",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Players",
+              "id": "Players",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Revenue",
+              "id": "Revenue",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Original text",
+              "id": "Original text",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {}
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.partners_sheet_id }}"
+        },
+        "operation": "update",
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        }
+      },
+      "position": [
+        1540,
+        -200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "e19fbe00-67bf-4c72-946f-e5c8ddb20e4d",
+      "maxTries": 3,
+      "name": "Managers",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.partners_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Managers"
+        }
+      },
+      "position": [
+        1320,
+        100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "908b9982-2e10-44f8-994a-fd0d57f13294",
+      "name": "Head",
+      "parameters": {
+        "jsCode": "// The head of partnerships: the first row of the \"Managers\" sheet whose Role is\n// \"head\". Escalations go to them, and so do reminders about partners without a\n// manager.\nconst head = $input\n  .all()\n  .map((item) => item.json)\n  .find((row) => String(row.Role ?? '').trim().toLowerCase() === 'head' && String(row.Name ?? '').trim() !== '');\nif (!head) {\n  throw new Error('The \"Managers\" sheet has no head of partnerships (a row with Role \"head\")');\n}\nreturn [{ json: { head: String(head.Name).trim() } }];\n"
+      },
+      "position": [
+        1540,
+        100
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "e8b4defb-3a9c-4136-aaf2-7597f8ffaf98",
+      "maxTries": 3,
+      "name": "Due",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [$json.head] }}"
+        },
+        "query": "SELECT * FROM partner_reminders_due($1)"
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7d20ae1c-cbfe-42e8-8e8f-56c616f8984d",
+      "name": "Compose reminder",
+      "parameters": {
+        "jsCode": "// A reminder for the manager, or an escalation for the head of partnerships.\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\nconst shorten = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst due = $json;\nconst nickname = shorten(show(due.nickname));\nlet lines;\nif (due.kind === 'escalation') {\n  lines = [\n    `⚠️ Escalation · for ${show(due.recipient)} (head of partnerships)`,\n    `${nickname} got no response for ${due.waiting_hours} h. Manager: ${due.manager ?? 'not assigned'}.`,\n  ];\n} else {\n  const category = due.category ? `${due.category[0].toUpperCase()}${due.category.slice(1)} application` : 'Application';\n  lines = [\n    `⏰ Reminder · for ${show(due.recipient)}`,\n    `${category} from ${nickname} has been waiting ${due.waiting_hours} h. Status is still \"new\".`,\n  ];\n}\nreturn { json: { partner_id: due.partner_id, kind: due.kind, text: escapeHtml(lines.join('\\n')) } };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        1980,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "e2644f63-7b65-494e-92c5-c786d213d9f0",
+      "maxTries": 3,
+      "name": "Telegram",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        2200,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "a6819dc9-765c-4a02-b14f-9d912fba3062"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "a5feab3c-8a60-46c0-8b25-5fe807196569",
+      "maxTries": 3,
+      "name": "Mark",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Compose reminder').item.json.partner_id, $('Compose reminder').item.json.kind] }}"
+        },
+        "query": "SELECT mark_partner_reminders(ARRAY[$1]::bigint[], $2) AS marked"
+      },
+      "position": [
+        2420,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "c105669f-77b4-4875-92ed-3f32d82c5059",
+      "maxTries": 3,
+      "name": "Log reminder",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-control', 'partner', String($('Compose reminder').item.json.partner_id), $('Compose reminder').item.json.kind === 'escalation' ? 'escalated' : 'reminded', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2640,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "28f3e9b2-c1ed-4ced-939d-87d344efce21",
+      "maxTries": 3,
+      "name": "Load",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT * FROM manager_load()"
+      },
+      "position": [
+        1760,
+        250
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a4b08520-e377-4767-b6b4-574ea6f17c23",
+      "name": "In work",
+      "parameters": {
+        "jsCode": "// \"In work\" for every manager of the \"Managers\" sheet: their partners with the\n// status new or in progress. A manager who has none gets 0. The name goes back\n// exactly as the sheet has it: the update finds the row by it.\nconst load = new Map(\n  $input\n    .all()\n    .filter((item) => item.json.manager)\n    .map((item) => [item.json.manager, item.json.in_work]),\n);\nreturn $('Managers')\n  .all()\n  .filter((item) => String(item.json.Name ?? '').trim() !== '')\n  .map((item) => ({ json: { Name: item.json.Name, 'In work': load.get(String(item.json.Name).trim()) ?? 0 } }));\n"
+      },
+      "position": [
+        1980,
+        250
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "6680f2dc-9467-44e4-ac56-0c6a90010f60",
+      "maxTries": 3,
+      "name": "Write load",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "Name"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Name",
+              "id": "Name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Role",
+              "id": "Role",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Languages",
+              "id": "Languages",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Max",
+              "id": "Max",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "On vacation",
+              "id": "On vacation",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "In work",
+              "id": "In work",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {}
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.partners_sheet_id }}"
+        },
+        "operation": "update",
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Managers"
+        }
+      },
+      "position": [
+        2200,
+        250
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}

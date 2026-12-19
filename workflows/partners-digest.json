@@ -1,0 +1,345 @@
+{
+  "connections": {
+    "Anything new?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Per manager",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log skipped",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Digest rows": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Anything new?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every day at 10:00": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark notified": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log digest_sent",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Per manager": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Digest rows",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark notified",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPartnersDigest",
+  "name": "Partners · Morning digest",
+  "nodes": [
+    {
+      "id": "38ec2bd0-e44c-495a-86f6-de327118b740",
+      "name": "Run now",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "ddf4758d-6f07-4212-881a-9e71440026dc",
+      "name": "Every day at 10:00",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "0 10 * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "61006aa1-b48c-4c5a-9f30-4de9335161e1",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "48bb73bd-22ab-4c32-b2ad-7b424cd8273c",
+      "maxTries": 3,
+      "name": "Digest rows",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers"
+        },
+        "query": "SELECT * FROM partner_digest()"
+      },
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4f864d7e-3fce-40bd-b7a8-55dd1f00edea",
+      "name": "Anything new?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "280dbb00-547c-4f5a-a3b6-02fa4e8f8fbd",
+              "leftValue": "={{ $json.partner_id }}",
+              "operator": {
+                "operation": "exists",
+                "singleValue": true,
+                "type": "number"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "e935d5ea-ef63-4c2b-a391-691ffc22ab77",
+      "name": "Per manager",
+      "parameters": {
+        "jsCode": "// One digest per manager: the warm and cold applications they have not heard\n// about yet, in the order partner_digest() gives them (best score first).\n// Plain text: the Telegram node sends it in HTML mode, so only &, < and > are\n// escaped and everything else, nicknames with _ included, shows as written.\nconst show = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));\nconst shorten = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst MAX_LINES = 30;\nconst PLATFORMS = {\n  youtube: 'YouTube',\n  twitch: 'Twitch',\n  tiktok: 'TikTok',\n  instagram: 'Instagram',\n  telegram: 'Telegram',\n  other: 'Other',\n};\nconst thousands = (value) => String(value).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\nconst audience = (size) => (typeof size === 'number' ? thousands(size) : 'audience unknown');\n\nconst byManager = new Map();\nfor (const { json: row } of $input.all()) {\n  if (!byManager.has(row.manager)) {\n    byManager.set(row.manager, []);\n  }\n  byManager.get(row.manager).push(row);\n}\n\nreturn [...byManager].map(([manager, rows]) => {\n  const count = (category) => rows.filter((row) => row.category === category).length;\n  const lines = [\n    `📋 Morning digest · for ${show(manager)}`,\n    `New since yesterday: ${count('warm')} warm, ${count('cold')} cold`,\n    ...rows\n      .slice(0, MAX_LINES)\n      .map(\n        (row) =>\n          `• ${shorten(show(row.nickname))} · ${PLATFORMS[row.platform] ?? show(row.platform)} · ` +\n          `${audience(row.audience_size)} · ${show(row.score)} ${show(row.category)}`,\n      ),\n  ];\n  if (rows.length > MAX_LINES) {\n    lines.push(`…and ${rows.length - MAX_LINES} more in the sheet`);\n  }\n  return {\n    json: {\n      manager,\n      partner_ids: rows.map((row) => row.partner_id),\n      text: escapeHtml(lines.join('\\n')),\n    },\n  };\n});\n"
+      },
+      "position": [
+        880,
+        -100
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "d03cf556-675b-4309-9c5c-d851c7e47737",
+      "maxTries": 3,
+      "name": "Telegram",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        1100,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "0831cb00-4791-4cb0-a368-6c0f87906846"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "fbeff875-61fd-4bc7-a5bc-2e5168496330",
+      "maxTries": 3,
+      "name": "Mark notified",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Per manager').item.json.partner_ids] }}"
+        },
+        "query": "SELECT mark_partner_notified($1::bigint[]) AS marked"
+      },
+      "position": [
+        1320,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "9e483a9c-a282-45f6-be33-0006a5eeadbd",
+      "maxTries": 3,
+      "name": "Log digest_sent",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-digest', 'manager', $('Per manager').item.json.manager, 'digest_sent', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1540,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "a21ef2e7-9418-49c5-906f-3f41d263e83a",
+      "maxTries": 3,
+      "name": "Log skipped",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-digest', null, null, 'digest_sent', 'skipped', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        880,
+        150
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}

@@ -1,4 +1,4 @@
-.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel
+.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel demo-partner-stream demo-partner-digest
 
 up: ; docker compose up -d
 down: ; docker compose --profile tunnel down
@@ -18,3 +18,5 @@ telegram-chat-id: ; .venv/bin/python -m ops.n8n telegram-chat-id
 CHANNEL ?= form
 demo-partner-send: ; .venv/bin/python -m simulator.demo partner-send --channel $(CHANNEL) $(if $(SEED),--seed $(SEED))
 demo-partner-multichannel: ; .venv/bin/python -m simulator.demo partner-multichannel
+demo-partner-stream: ; .venv/bin/python -m simulator.demo partner-stream
+demo-partner-digest: ; .venv/bin/python -m simulator.demo partner-digest-now
