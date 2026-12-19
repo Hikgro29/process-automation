@@ -327,10 +327,14 @@ BEGIN
             WHEN v_fields->>'channel_url' IS NULL AND v_fields->>'nickname' IS NULL
             THEN 'manual_review' END);
     END IF;
-    -- Who sent the message, from the channel's own data
+    -- Who sent the message, from the channel's own data. A Telegram user is named
+    -- by the @username, or by the chat number when there is none: a display name
+    -- is free text, and anyone may take a name that is someone else's username.
     v_sender := CASE v_inbox.channel
         WHEN 'email' THEN (regexp_match(v_form->>'from', '[^[:space:]<>"]+@[^[:space:]<>"]+'))[1]
-        WHEN 'telegram' THEN '@' || nullif(ltrim(btrim(v_form->>'telegram_user'), '@'), '')
+        WHEN 'telegram' THEN coalesce(
+            '@' || substring(btrim(v_form->>'telegram_user') FROM '^@?([A-Za-z0-9_]+)$'),
+            'tg:' || substring(btrim(v_form->>'telegram_chat_id') FROM '^-?[0-9]+$'))
         WHEN 'discord' THEN clean_text(v_form->>'discord_user')
     END;
     v_fields := extract_basic_fields(v_inbox.raw_text);

@@ -246,6 +246,23 @@ def test_form_without_link_and_nickname_needs_manual_review(conn):
     "channel, sender, contact",
     [
         ("telegram", {"telegram_user": "BaronPlays"}, "@BaronPlays"),
+        (
+            "telegram",
+            {"telegram_user": "@BaronPlays", "telegram_chat_id": 100000001},
+            "@BaronPlays",
+        ),
+        # Without a username the chat number names the sender: a display name is
+        # free text, anyone may take "Baron" or even "BaronPlays".
+        (
+            "telegram",
+            {"telegram_name": "Baron", "telegram_chat_id": 100000001},
+            "tg:100000001",
+        ),
+        (
+            "telegram",
+            {"telegram_user": "Baron Plays", "telegram_chat_id": 100000001},
+            "tg:100000001",
+        ),
         ("discord", {"discord_user": "baron.plays"}, "baron.plays"),
         (
             "email",
