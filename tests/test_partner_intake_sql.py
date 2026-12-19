@@ -172,6 +172,9 @@ SPELLED_AUDIENCES = {
     "1,2 milioane de abonați": 1200000,
     "45 de mii de abonați": 45000,
     "20 mii de urmăritori": 20000,
+    # a space only groups thousands, also before a multiplier
+    "Подписчиков: 1 200 тыс.": 1200000,
+    "1 200 de mii de abonați": 1200000,
 }
 
 
@@ -179,7 +182,12 @@ def test_audience_multiplier_may_be_a_word(conn):
     query = "SELECT (extract_basic_fields(%s)->>'audience_size')::integer"
     audiences = {text: one(conn, query, text) for text in SPELLED_AUDIENCES}
     assert audiences == SPELLED_AUDIENCES
-    typed = {"1,2 млн": 1200000, "1.2 million": 1200000, "45 de mii": 45000}
+    typed = {
+        "1,2 млн": 1200000,
+        "1.2 million": 1200000,
+        "45 de mii": 45000,
+        "1 200k": 1200000,
+    }
     query = "SELECT clean_audience(to_jsonb(%s::text))"  # the form takes them too
     assert {value: one(conn, query, value) for value in typed} == typed
 

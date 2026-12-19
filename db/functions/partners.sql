@@ -147,19 +147,19 @@ LANGUAGE sql IMMUTABLE AS $$
         || '(?![[:alpha:]]))?'
 $$;
 
--- The two groups of amount_pattern() as a number. Without a multiplier the
--- separators group thousands ('45.000' -> 45000); with one, a single separator
--- is a decimal point or comma ('1.2' + 'm' -> 1200000, '1,2' + 'миллиона' ->
--- 1200000). NULL above two billion.
+-- The two groups of amount_pattern() as a number. Before a multiplier a single
+-- point or comma is a decimal mark ('1.2' + 'm' -> 1200000, '1,2' + 'миллиона'
+-- -> 1200000). Any other separators group thousands ('45.000' -> 45000,
+-- '1 200' + 'тыс' -> 1200000). NULL above two billion.
 CREATE OR REPLACE FUNCTION parse_amount(number_text text, multiplier text) RETURNS integer
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
     v_value numeric;
 BEGIN
-    IF multiplier IS NULL OR number_text ~ '[^0-9].*[^0-9]' THEN
-        v_value := regexp_replace(number_text, '[^0-9]', '', 'g')::numeric;
-    ELSE
+    IF multiplier IS NOT NULL AND number_text ~ '^\d+[.,]\d+$' THEN
         v_value := replace(number_text, ',', '.')::numeric;
+    ELSE
+        v_value := regexp_replace(number_text, '[^0-9]', '', 'g')::numeric;
     END IF;
     v_value := v_value * CASE
         WHEN multiplier IS NULL THEN 1
