@@ -2,7 +2,14 @@
 # webhooks (/webhook/...) go through: the n8n editor, its REST API and test
 # webhooks get 404 and stay on this computer.
 :8080 {
-	handle /webhook/* {
+	# The path matcher sees the cleaned path, but n8n gets the raw one: a raw
+	# path like /signin/..%2fwebhook/x passes as /webhook/x and would reach the
+	# editor. So the raw path must start with /webhook/ as well.
+	@webhook {
+		path /webhook/*
+		expression `{http.request.orig_uri}.startsWith("/webhook/")`
+	}
+	handle @webhook {
 		reverse_proxy n8n:5678
 	}
 	handle {
