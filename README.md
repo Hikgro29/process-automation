@@ -23,5 +23,6 @@ You need Docker, Python 3.11 or newer, and `make`.
 2. `make up` starts PostgreSQL (port 5433) and n8n (http://localhost:5678).
 3. `make venv` creates the Python environment.
 4. `make backfill` generates the history.
+   Running it again rebuilds only the game history: partner data and automation logs are kept.
 5. `make stats` prints a summary.
 6. `make test` runs the tests (PostgreSQL must be running).

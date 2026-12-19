@@ -16,6 +16,9 @@ EXPECTED_TABLES = {
     "partner_inbox",
     "store_reviews",
     "automation_log",
+    "partners",
+    "app_settings",
+    "schema_migrations",
 }
 
 

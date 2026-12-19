@@ -1,6 +1,10 @@
 """Fill the game database with a believable history.
 
-Usage: python -m simulator.backfill --reset [--days 90] [--players 13750] [--seed 42] [--end-date 2026-12-18]
+Usage: python -m simulator.backfill --reset [--days 90] [--players 13750]
+       [--capacity 5000] [--seed 42] [--end-date 2026-12-18]
+
+Only the game history is rebuilt. Partner data, the inbox, the automation log
+and the settings stay as they are.
 """
 
 from __future__ import annotations
@@ -22,10 +26,17 @@ def run(
     capacity: int = cfg.KINGDOM_CAPACITY,
     reset: bool = False,
 ) -> History:
+    """Generate a history and write it; with reset=True it replaces the old one.
+
+    The history is generated before the database is touched. Then one
+    transaction empties the history tables and writes the new history, so a
+    failure at any point leaves the database as it was.
+    """
     apply_schema(conn)
-    if reset:
-        reset_game_tables(conn)
-    elif conn.execute("SELECT count(*) FROM players").fetchone()[0] > 0:
+    # A read in its own short transaction, so the write below starts a new one.
+    with conn.transaction():
+        players = conn.execute("SELECT count(*) FROM players").fetchone()[0]
+    if players and not reset:
         raise RuntimeError(
             "The database already has players. Run with --reset to rebuild the history."
         )
@@ -36,17 +47,39 @@ def run(
         seed=seed,
         capacity=capacity,
     )
-    write_history(conn, history)
+    with conn.transaction():
+        if reset:
+            reset_game_tables(conn)
+        write_history(conn, history)
     return history
+
+
+def positive_int(text: str) -> int:
+    """argparse type: a whole number of 1 or more."""
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            f"must be a whole number of 1 or more, got {text!r}"
+        )
+    return value
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Generate the game history")
     parser.add_argument(
-        "--reset", action="store_true", help="wipe the game tables first"
+        "--reset", action="store_true", help="replace the game history if it exists"
     )
-    parser.add_argument("--days", type=int, default=cfg.HISTORY_DAYS)
-    parser.add_argument("--players", type=int, default=cfg.TARGET_PLAYERS)
+    parser.add_argument("--days", type=positive_int, default=cfg.HISTORY_DAYS)
+    parser.add_argument("--players", type=positive_int, default=cfg.TARGET_PLAYERS)
+    parser.add_argument(
+        "--capacity",
+        type=positive_int,
+        default=cfg.KINGDOM_CAPACITY,
+        help="players per kingdom",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--end-date",
@@ -60,7 +93,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     with connect() as conn:
         history = run(
-            conn, end_date, args.days, args.players, args.seed, reset=args.reset
+            conn,
+            end_date,
+            args.days,
+            args.players,
+            args.seed,
+            args.capacity,
+            reset=args.reset,
         )
     print(
         f"History {history.start_date} .. {history.end_date}: "
