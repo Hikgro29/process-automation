@@ -1,0 +1,16 @@
+# Private notes and assistant instructions: not published
+planning/
+CLAUDE.md
+
+# Secrets
+.env
+*.env
+!.env.example
+
+# Local clutter
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
