@@ -2,6 +2,7 @@
 
 import json
 import re
+import uuid
 
 from ops.env import read_env, set_env_value
 from ops.n8n import (
@@ -11,6 +12,8 @@ from ops.n8n import (
     build_credentials,
     chats_from_updates,
     normalize_workflow,
+    with_public_trigger_ids,
+    with_secret_trigger_ids,
     workflow_json,
 )
 from ops.tunnel import find_tunnel_url
@@ -205,6 +208,63 @@ def test_workflow_ids_are_fixed_and_files_match_them():
         workflow = json.loads(text)
         assert WORKFLOW_FILES[workflow["id"]] == path.name
         assert text == workflow_json(normalize_workflow(workflow)), path.name
+
+
+TELEGRAM_WORKFLOW = {
+    "id": "ckPartnersIntkTg",
+    "name": "Partners · Intake (Telegram)",
+    "nodes": [
+        {
+            "id": "0c1d2e3f-0000-4000-8000-000000000001",
+            "name": "Studio bot",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "webhookId": "0c1d2e3f-0000-4000-8000-000000000002",
+        },
+        {
+            "id": "0c1d2e3f-0000-4000-8000-000000000003",
+            "name": "Save to inbox",
+            "type": "n8n-nodes-base.postgres",
+        },
+    ],
+    "connections": {},
+}
+
+
+def test_telegram_trigger_gets_a_secret_id_inside_n8n():
+    # n8n signs the bot's webhook with "<workflow id>_<node id>". Inside n8n the
+    # trigger gets an id that only the key gives; nothing else changes.
+    inside = with_secret_trigger_ids(TELEGRAM_WORKFLOW, "key-a")
+    (trigger, other), (public_trigger, public_other) = (
+        inside["nodes"],
+        TELEGRAM_WORKFLOW["nodes"],
+    )
+    assert trigger["id"] != public_trigger["id"]
+    assert uuid.UUID(trigger["id"]).version == 4
+    assert {**trigger, "id": public_trigger["id"]} == public_trigger
+    assert other == public_other
+    same_key = with_secret_trigger_ids(TELEGRAM_WORKFLOW, "key-a")["nodes"][0]["id"]
+    other_key = with_secret_trigger_ids(TELEGRAM_WORKFLOW, "key-b")["nodes"][0]["id"]
+    assert trigger["id"] == same_key != other_key
+    assert public_trigger["id"] == "0c1d2e3f-0000-4000-8000-000000000001"
+
+
+def test_export_puts_the_public_trigger_id_back():
+    inside = with_secret_trigger_ids(TELEGRAM_WORKFLOW, "key-a")
+    assert (
+        with_public_trigger_ids(inside, TELEGRAM_WORKFLOW, "key-a") == TELEGRAM_WORKFLOW
+    )
+    # A trigger added in the editor has no public id yet: its own id stays.
+    added = {
+        "id": "0c1d2e3f-0000-4000-8000-000000000009",
+        "name": "Second bot",
+        "type": "n8n-nodes-base.telegramTrigger",
+    }
+    edited = {**inside, "nodes": [*inside["nodes"], added]}
+    assert (
+        with_public_trigger_ids(edited, TELEGRAM_WORKFLOW, "key-a")["nodes"][2] == added
+    )
+    # A workflow that is not in git yet comes back as it is.
+    assert with_public_trigger_ids(inside, None, "key-a") == inside
 
 
 UPDATES = {

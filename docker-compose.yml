@@ -38,7 +38,6 @@ services:
       N8N_PROXY_HOPS: "1"
     volumes:
       - n8ndata:/home/node/.n8n
-      - ./workflows:/workflows:ro   # workflow files for `make n8n-deploy`
     depends_on:
       postgres:
         condition: service_healthy

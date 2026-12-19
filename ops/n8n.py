@@ -10,6 +10,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -18,6 +20,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 import psycopg
@@ -32,6 +35,10 @@ N8N_URL = os.environ.get("N8N_URL", "http://localhost:5678")
 # unlike /tmp, the n8n user can still delete them.
 CONTAINER_CREDENTIALS = "/home/node/ck-credentials.json"
 CONTAINER_EXPORT = "/home/node/ck-export"
+CONTAINER_IMPORT = "/home/node/ck-import"
+# A Telegram trigger signs the bot's webhook with "<workflow id>_<node id>".
+# Both ids are public in git, so inside n8n the trigger node gets a secret id.
+TELEGRAM_TRIGGER = "n8n-nodes-base.telegramTrigger"
 
 # Workflow id -> file in workflows/. Fixed ids let deploy and export always match
 # the same workflow. Like the ids n8n makes itself, they are 16 letters and digits.
@@ -222,6 +229,23 @@ def import_credentials(credentials: list[dict]) -> None:
             compose("exec", "-T", "n8n", "rm", "-f", CONTAINER_CREDENTIALS)
 
 
+def import_workflows(workflows: list[dict]) -> None:
+    """Copy workflow files into the n8n container, import them, delete the copies."""
+    compose("exec", "-T", "n8n", "rm", "-rf", CONTAINER_IMPORT)
+    compose("exec", "-T", "n8n", "mkdir", CONTAINER_IMPORT)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            for workflow in workflows:
+                local = Path(folder) / f"{workflow['id']}.json"
+                local.write_text(json.dumps(workflow), encoding="utf-8")
+                local.chmod(0o644)  # readable for the n8n user in the container
+                target = f"n8n:{CONTAINER_IMPORT}/{local.name}"
+                compose("cp", str(local), target, capture=True)
+        n8n_cli("import:workflow", "--separate", f"--input={CONTAINER_IMPORT}")
+    finally:
+        compose("exec", "-T", "n8n", "rm", "-rf", CONTAINER_IMPORT)
+
+
 def setup() -> None:
     env = read_env(ENV_PATH)
     password = require(env, "N8N_DB_PASSWORD")
@@ -253,6 +277,7 @@ def deploy() -> None:
     files = sorted(WORKFLOWS_DIR.glob("*.json"))
     if not files:
         raise SystemExit("No workflow files in workflows/.")
+    key = require(read_env(ENV_PATH), "N8N_ENCRYPTION_KEY")
     workflows = []
     for path in files:
         workflow = json.loads(path.read_text(encoding="utf-8"))
@@ -262,7 +287,8 @@ def deploy() -> None:
             )
         workflows.append(workflow)
     # Import puts the files in as new drafts and unpublishes these workflows.
-    n8n_cli("import:workflow", "--separate", "--input=/workflows")
+    # n8n gets copies, not the files in git: Telegram triggers need secret ids.
+    import_workflows([with_secret_trigger_ids(item, key) for item in workflows])
     for workflow in workflows:
         n8n_cli("publish:workflow", f"--id={workflow['id']}")
     print(
@@ -290,7 +316,46 @@ def workflow_json(workflow: dict) -> str:
     return json.dumps(workflow, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def secret_node_id(public_id: str, key: str) -> str:
+    """The id a Telegram trigger node has inside n8n: only the key gives it."""
+    message = f"telegram-trigger:{public_id}".encode()
+    digest = hmac.new(key.encode(), message, hashlib.sha256).digest()
+    return str(uuid.UUID(bytes=digest[:16], version=4))
+
+
+def with_secret_trigger_ids(workflow: dict, key: str) -> dict:
+    """The workflow as deploy hands it to n8n: Telegram triggers get secret ids."""
+    nodes = [
+        {**node, "id": secret_node_id(node["id"], key)}
+        if node.get("type") == TELEGRAM_TRIGGER
+        else node
+        for node in workflow["nodes"]
+    ]
+    return {**workflow, "nodes": nodes}
+
+
+def with_public_trigger_ids(workflow: dict, public: dict | None, key: str) -> dict:
+    """The workflow as export writes it to git: secret trigger ids become public.
+
+    `public` is the workflow file in git. A trigger that is not there yet keeps
+    its id.
+    """
+    if public is None:
+        return workflow
+    public_ids = {
+        secret_node_id(node["id"], key): node["id"]
+        for node in public["nodes"]
+        if node.get("type") == TELEGRAM_TRIGGER
+    }
+    nodes = [
+        {**node, "id": public_ids.get(node["id"], node["id"])}
+        for node in workflow["nodes"]
+    ]
+    return {**workflow, "nodes": nodes}
+
+
 def export() -> None:
+    key = require(read_env(ENV_PATH), "N8N_ENCRYPTION_KEY")
     compose("exec", "-T", "n8n", "rm", "-rf", CONTAINER_EXPORT)
     n8n_cli("export:workflow", "--backup", f"--output={CONTAINER_EXPORT}/")
     with tempfile.TemporaryDirectory() as folder:
@@ -304,8 +369,13 @@ def export() -> None:
                     f"Skipped {workflow['name']} ({workflow['id']}): not in WORKFLOW_FILES."
                 )
                 continue
+            target = WORKFLOWS_DIR / file_name
+            public = None
+            if target.is_file():
+                public = json.loads(target.read_text(encoding="utf-8"))
+            workflow = with_public_trigger_ids(workflow, public, key)
             text = workflow_json(normalize_workflow(workflow))
-            (WORKFLOWS_DIR / file_name).write_text(text, encoding="utf-8")
+            target.write_text(text, encoding="utf-8")
             print(f"Exported workflows/{file_name}")
 
 
