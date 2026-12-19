@@ -1,0 +1,216 @@
+{
+  "connections": {
+    "Compose": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram admin",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log not sent": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop: alert not sent",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Compose",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram admin": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log not sent",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckSystemErrAlert",
+  "name": "System · Error alert",
+  "nodes": [
+    {
+      "id": "4c3bd37b-b431-40cc-9b26-ce32cee0995a",
+      "name": "On workflow error",
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "5c2679c2-d109-474c-ac0d-15791987edd9",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "1bbb03d2-9f44-450d-ad02-299ffcbb7841",
+      "name": "Compose",
+      "parameters": {
+        "jsCode": "// The admin alert about a failed run of another workflow. n8n starts this\n// workflow with what it knows about that run: the workflow, the last node that\n// ran and the error. The link opens the run in the n8n editor, which is open on\n// this computer only.\nconst failure = $('On workflow error').first().json;\nconst name = failure.workflow?.name ?? 'A workflow';\nconst run = failure.execution; // missing when the workflow's trigger failed\nconst error = (run ?? failure.trigger)?.error ?? {};\n\n// An API error has a general message (\"Bad request - please check your\n// parameters\"), and the service's own answer is in its description. Other\n// errors say it in the message; their description is often just the query.\nlet reason = String(error.message || 'Unknown error');\nconst description = typeof error.description === 'string' ? error.description.trim() : '';\nif (error.name === 'NodeApiError' && description && !reason.includes(description)) {\n  reason += ` (${description})`;\n}\n// A bot token never goes out, in case an error text holds a request URL.\nreason = reason.replace(/bot\\d+:[\\w-]+/g, 'bot<token>');\n// Cut by characters (code points), not UTF-16 units: an emoji is never cut in half.\nconst characters = Array.from(reason);\nif (characters.length > 500) {\n  reason = `${characters.slice(0, 500).join('')}…`;\n}\n\nconst where = run?.lastNodeExecuted ? ` at \"${run.lastNodeExecuted}\"` : '';\nconst summary = run ? `${name} failed${where}: ${reason}` : `${name} could not start: ${reason}`;\nconst lines = ['🚨 Automation alert · for admin', summary];\nif (run?.id) {\n  lines.push(`Execution: http://localhost:5678/workflow/${failure.workflow.id}/executions/${run.id}`);\n}\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [\n  {\n    json: {\n      execution_id: run?.id ? String(run.id) : null,\n      summary,\n      text: escapeHtml(lines.join('\\n')),\n    },\n  },\n];\n"
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "e63a8cab-309c-4117-bc51-438cce77432f",
+      "maxTries": 3,
+      "name": "Telegram admin",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_admin_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "e78dc9bb-c340-4021-be02-910a26253d80"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "a842c38c-d644-409a-8ac6-fbc6228449ed",
+      "maxTries": 3,
+      "name": "Log",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Compose').first().json.execution_id, $('Compose').first().json.summary] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ('system-error-alert', 'execution', $1, 'alerted', 'error', $2)"
+      },
+      "position": [
+        880,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "c38c416f-144c-4708-ab53-0afedc1d86b3",
+      "maxTries": 3,
+      "name": "Log not sent",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Compose').first().json.execution_id, $('Compose').first().json.summary + ' · Telegram: ' + String($json.error || 'unknown error').replace(/bot\\d+:[\\w-]+/g, 'bot<token>')] }}"
+        },
+        "query": "-- Telegram did not take the alert after 3 tries. The failure stays in the\n-- journal, and the run ends in an error, so the n8n history shows it too.\nINSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ('system-error-alert', 'execution', $1, 'alert_failed', 'error', $2)"
+      },
+      "position": [
+        880,
+        100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "f24045e6-dcd2-43f0-ae5f-bf2755e2406f",
+      "name": "Stop: alert not sent",
+      "parameters": {
+        "errorMessage": "The admin alert could not be sent to Telegram after 3 tries. The failure is in automation_log (action \"alert_failed\")."
+      },
+      "position": [
+        1100,
+        100
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

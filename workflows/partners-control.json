@@ -1128,6 +1128,7 @@
     }
   ],
   "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
     "executionOrder": "v1",
     "timezone": "Europe/Chisinau"
   }

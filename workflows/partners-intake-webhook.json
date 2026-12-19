@@ -311,6 +311,7 @@
     }
   ],
   "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
     "executionOrder": "v1"
   }
 }

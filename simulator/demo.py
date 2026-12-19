@@ -5,6 +5,7 @@ Usage:
     python -m simulator.demo partner-multichannel
     python -m simulator.demo partner-stream [--count 12] [--interval 3]
     python -m simulator.demo partner-digest-now
+    python -m simulator.demo partner-outage [--service telegram|google]
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,6 +36,7 @@ from simulator.applications import (
     render_application,
 )
 from simulator.db import connect
+from simulator.partner_history import STUDIO_TIME
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -121,6 +125,19 @@ N8N_EXECUTE = (
     "n8n",
     "execute",
 )
+
+# partner-outage: one hot application while a service is down. The demo gives
+# the service's setting a value the service refuses, so the first attempt fails
+# after 3 tries and the admin gets one alert. Then it puts the real value back,
+# and the dispatcher's retry, about a minute later, processes the application.
+OUTAGES = {  # service: (setting, value for the outage, what the service answers)
+    "telegram": ("telegram_team_chat_id", "0", 'Telegram answers "chat not found"'),
+    "google": ("partners_sheet_id", "broken-sheet-id-for-demo", "Google answers 404"),
+}
+OUTAGE_SEED = 1010
+OUTAGE_FAIL_TIMEOUT_S = 90
+OUTAGE_RETRY_TIMEOUT_S = 180
+SET_SETTING = "UPDATE app_settings SET value = %s WHERE key = %s"
 
 
 def message_id(channel: str, rng: random.Random) -> str:
@@ -412,13 +429,13 @@ def stream_plan(count: int) -> list[tuple[str, str, str]]:
 
 
 def new_creator(
-    rng: random.Random, taken: set[str], message_language: str, hot: bool
+    rng: random.Random, taken: set[str], message_language: str | None, hot: bool
 ) -> CreatorProfile:
     """A made-up creator whose nickname nobody has: draw again while it is taken.
 
     taken holds lowercase nicknames: partners.nickname_key and the creators of
     this run. A taken nickname would merge the application with that partner.
-    The new nickname is added to taken.
+    The new nickname is added to taken. message_language None: a random one.
     """
     creator = make_creator(rng, message_language=message_language, hot=hot)
     while creator.nickname.lower() in taken:
@@ -698,6 +715,197 @@ def partner_digest_now() -> None:
     report("partner-digest-now", digest_results(rows))
 
 
+@contextmanager
+def broken_setting(conn, key: str, value: str) -> Iterator[None]:
+    """app_settings[key] holds value inside the with block, then the old value again.
+
+    The old value comes back whatever ends the block: its end, an error or
+    Ctrl+C. conn needs dict rows and autocommit, so that n8n sees each change.
+    """
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = %s", (key,)
+    ).fetchone()
+    if row is None or not row["value"]:
+        raise SystemExit(f"app_settings has no {key}: run make n8n-setup first.")
+    if row["value"] == value:
+        raise SystemExit(
+            f'{key} still holds the outage value "{value}": an earlier run was stopped '
+            "before it put the real value back. Run make n8n-setup, which writes it from .env."
+        )
+    conn.execute(SET_SETTING, (value, key))
+    try:
+        yield
+    finally:
+        conn.execute(SET_SETTING, (row["value"], key))
+
+
+def db_now(conn) -> datetime:
+    """The database clock: the timeline compares it with journal times."""
+    return conn.execute("SELECT now() AS moment").fetchone()["moment"]
+
+
+def wait_for_alert(
+    conn, inbox_id: int, timeout_s: float = OUTAGE_FAIL_TIMEOUT_S
+) -> dict:
+    """Poll the application until an attempt failed and the admin was alerted.
+
+    Stops early if it was processed instead. Returns its last row.
+    """
+    started = time.monotonic()
+    while True:
+        row = conn.execute(
+            "SELECT status, attempts, error, alerted_at FROM partner_inbox WHERE id = %s",
+            (inbox_id,),
+        ).fetchone()
+        alerted = row["status"] == "failed" and row["error"] and row["alerted_at"]
+        if (
+            alerted
+            or row["status"] == "processed"
+            or time.monotonic() - started > timeout_s
+        ):
+            return row
+        time.sleep(POLL_S)
+
+
+def outage_results(rows: dict) -> list[tuple[str, str | None]]:
+    """Each check of partner-outage: what it checks and the problem, or None.
+
+    rows: {"inbox": {"id", "status", "attempts", "partner_id"},
+           "partner": {"id", "nickname", "applications_count"} or None,
+           "actions": {"alerted": 1, "notified_hot": 1, ...}}  (journal actions of the application)
+    """
+    inbox, partner, actions = rows["inbox"], rows["partner"], rows["actions"]
+    results: list[tuple[str, str | None]] = []
+
+    def check(name: str, ok: bool, problem: str) -> None:
+        results.append((name, None if ok else problem))
+
+    status, attempts = inbox["status"], inbox["attempts"]
+    retried = status == "processed" and attempts >= 2
+    check(
+        f"processed on attempt {attempts}" if retried else "processed after a retry",
+        retried,
+        f"status {status} after {plural(attempts, 'attempt')}",
+    )
+    count = partner["applications_count"] if partner else None
+    check(
+        f"applications_count = 1 ({partner['nickname']})"
+        if partner
+        else "applications_count = 1",
+        count == 1,
+        f"applications_count = {count}"
+        if partner
+        else "the application has no partner",
+    )
+    for action in ("alerted", "notified_hot"):
+        logged = actions.get(action, 0)
+        check(f"{action} x1", logged == 1, f"{action} x{logged}")
+    upserted = actions.get("sheet_upserted", 0)
+    check(
+        f"sheet_upserted x{upserted}" if upserted else "sheet_upserted",
+        upserted >= 1,
+        "sheet_upserted x0",
+    )
+    return results
+
+
+def check_outage(rows: dict) -> list[str]:
+    """The problems of a partner-outage run; an empty list means success."""
+    return [problem for _, problem in outage_results(rows) if problem]
+
+
+def outage_rows(conn, inbox_id: int) -> dict:
+    """What partner-outage checks, and the journal of the application, from the database."""
+    inbox = conn.execute(
+        "SELECT id, status, attempts, partner_id FROM partner_inbox WHERE id = %s",
+        (inbox_id,),
+    ).fetchone()
+    partner = conn.execute(
+        "SELECT id, nickname, applications_count FROM partners WHERE id = %s",
+        (inbox["partner_id"],),
+    ).fetchone()
+    log = conn.execute(
+        "SELECT logged_at, workflow, action, error FROM automation_log "
+        "WHERE entity_type = 'partner_inbox' AND entity_id = %s ORDER BY id",
+        (str(inbox_id),),
+    ).fetchall()
+    actions: dict[str, int] = {}
+    for row in log:
+        actions[row["action"]] = actions.get(row["action"], 0) + 1
+    return {"inbox": inbox, "partner": partner, "actions": actions, "log": log}
+
+
+def outage_timeline(events: list[tuple[datetime, str, str]]) -> list[str]:
+    """(moment, who, what) as lines in time order: studio time and seconds from the first."""
+    events = sorted(events, key=lambda event: event[0])
+    return [
+        f"  {moment.astimezone(STUDIO_TIME):%H:%M:%S}  "
+        f"{(moment - events[0][0]).total_seconds():+5.0f} s  {who:<24}{what}"
+        for moment, who, what in events
+    ]
+
+
+def partner_outage(service: str) -> None:
+    token = intake_token()
+    key, value, answer_text = OUTAGES[service]
+    rng = random.Random(OUTAGE_SEED)
+    with connect() as conn:
+        conn.autocommit = True
+        conn.row_factory = dict_row
+        taken = {
+            row["nickname_key"]
+            for row in conn.execute(
+                "SELECT nickname_key FROM partners WHERE nickname_key IS NOT NULL"
+            )
+        }
+        creator = new_creator(rng, taken, None, hot=True)
+        events: list[tuple[datetime, str, str]] = []
+        with broken_setting(conn, key, value):
+            events.append((db_now(conn), "demo", f'{key} = "{value}"'))
+            print(f'partner-outage: {key} = "{value}" for now, so {answer_text}.')
+            print(
+                f"{creator.nickname} ({PLATFORM_NAMES[creator.platform]}, "
+                f"{creator.audience_size:,} subscribers, {creator.audience_language}, "
+                f"{creator.audience_country}) sends a hot application through the form."
+            )
+            application = render_application(
+                rng, creator, "form", datetime.now(timezone.utc), 1
+            )
+            inbox_id = send_application(application.to_payload(), token)["inbox_id"]
+            print(f"  form    {application.external_id}: inbox #{inbox_id}")
+            print(
+                f"Waiting for the first attempt to fail (up to {OUTAGE_FAIL_TIMEOUT_S} s)..."
+            )
+            row = wait_for_alert(conn, inbox_id)
+            if row["status"] == "failed" and row["alerted_at"]:
+                print(
+                    f"  attempt {row['attempts']} failed after 3 tries: {row['error']}; "
+                    "admin alerted"
+                )
+            else:
+                print(
+                    f"  no failed attempt with an admin alert: the application is {row['status']}"
+                )
+        events.append((db_now(conn), "demo", f"{key} restored"))
+        print(
+            f"{key} restored. Waiting for the retry (up to {OUTAGE_RETRY_TIMEOUT_S} s)..."
+        )
+        waited = wait_until_processed(conn, [inbox_id], OUTAGE_RETRY_TIMEOUT_S)
+        print(f"  {waited:.0f} s")
+        rows = outage_rows(conn, inbox_id)
+    events += [
+        (
+            entry["logged_at"],
+            entry["workflow"],
+            entry["action"] + (f": {entry['error']}" if entry["error"] else ""),
+        )
+        for entry in rows["log"]
+    ]
+    print("Timeline (studio time):")
+    print("\n".join(outage_timeline(events)))
+    report("partner-outage", outage_results(rows))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Demo commands")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -732,6 +940,16 @@ def main(argv: list[str] | None = None) -> None:
         "partner-digest-now",
         help="send the morning digest now; check that the waiting applications are marked",
     )
+    outage = commands.add_parser(
+        "partner-outage",
+        help="a hot application while a service is down: retries, one admin alert, nothing lost",
+    )
+    outage.add_argument(
+        "--service",
+        choices=OUTAGES,
+        default="telegram",
+        help="the service that is down while the application comes in",
+    )
     args = parser.parse_args(argv)
     if args.command == "partner-stream" and args.count < STREAM_MIN_COUNT:
         parser.error(f"--count must be at least {STREAM_MIN_COUNT}")
@@ -741,6 +959,8 @@ def main(argv: list[str] | None = None) -> None:
         partner_multichannel()
     elif args.command == "partner-stream":
         partner_stream(args.count, args.interval)
+    elif args.command == "partner-outage":
+        partner_outage(args.service)
     else:
         partner_digest_now()
 

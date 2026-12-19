@@ -5,20 +5,25 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from psycopg.rows import dict_row
 
 from simulator.applications import is_hot
 from simulator.demo import (
     CHANNELS,
     EXAMPLES,
+    broken_setting,
     build_intake_payload,
     check_digest,
     check_multichannel,
+    check_outage,
     check_stream,
     digest_results,
     free_nickname,
     message_id,
     multichannel_results,
     new_creator,
+    outage_results,
+    outage_timeline,
     stream_plan,
     stream_results,
 )
@@ -371,3 +376,122 @@ def test_digest_with_nothing_waiting_expects_a_skipped_row():
     assert check_digest(empty) == ["no digest_sent row with the result skipped"]
     empty["log"] = [{"entity_id": None, "result": "skipped"}]
     assert check_digest(empty) == []
+
+
+def outage_rows() -> dict:
+    """What a successful partner-outage run reads: failed once, then processed."""
+    return {
+        "inbox": {"id": 726, "status": "processed", "attempts": 2, "partner_id": 628},
+        "partner": {"id": 628, "nickname": "EmberFinchTV", "applications_count": 1},
+        "actions": {
+            "received": 1,
+            "registered": 2,
+            "scored": 2,
+            "routed": 2,
+            "sheet_upserted": 2,
+            "failed": 1,
+            "alerted": 1,
+            "notified_hot": 1,
+            "finished": 1,
+        },
+    }
+
+
+def test_outage_passes_when_the_retry_processed_the_application_once():
+    rows = outage_rows()
+    assert check_outage(rows) == []
+    assert [name for name, _ in outage_results(rows)] == [
+        "processed on attempt 2",
+        "applications_count = 1 (EmberFinchTV)",
+        "alerted x1",
+        "notified_hot x1",
+        "sheet_upserted x2",
+    ]
+
+
+def test_outage_fails_while_the_application_waits_for_the_retry():
+    rows = outage_rows()
+    rows["inbox"].update(status="failed", attempts=1)
+    assert check_outage(rows) == ["status failed after 1 attempt"]
+
+
+def test_outage_fails_when_the_first_attempt_did_not_fail():
+    rows = outage_rows()
+    rows["inbox"]["attempts"] = 1
+    del rows["actions"]["alerted"]
+    assert check_outage(rows) == ["status processed after 1 attempt", "alerted x0"]
+
+
+def test_outage_fails_when_the_retry_counted_the_application_twice():
+    rows = outage_rows()
+    rows["partner"]["applications_count"] = 2
+    assert check_outage(rows) == ["applications_count = 2"]
+
+
+def test_outage_fails_without_a_partner():
+    rows = outage_rows()
+    rows["partner"] = None
+    assert check_outage(rows) == ["the application has no partner"]
+
+
+def test_outage_fails_on_a_second_admin_alert():
+    rows = outage_rows()
+    rows["actions"]["alerted"] = 2
+    assert check_outage(rows) == ["alerted x2"]
+
+
+def test_outage_fails_without_the_hot_alert():
+    rows = outage_rows()
+    del rows["actions"]["notified_hot"]
+    assert check_outage(rows) == ["notified_hot x0"]
+
+
+def test_outage_fails_without_a_sheet_update():
+    rows = outage_rows()
+    del rows["actions"]["sheet_upserted"]
+    assert check_outage(rows) == ["sheet_upserted x0"]
+
+
+def test_outage_timeline_is_in_time_order_with_seconds_from_the_start():
+    start = datetime(2026, 12, 20, 0, 12, 1, tzinfo=timezone.utc)
+    events = [
+        (start + timedelta(seconds=75), "demo", "telegram_team_chat_id restored"),
+        (start, "demo", 'telegram_team_chat_id = "0"'),
+        (start + timedelta(seconds=13), "partners-dispatch", "failed: chat not found"),
+    ]
+    assert outage_timeline(events) == [
+        '  02:12:01     +0 s  demo                    telegram_team_chat_id = "0"',
+        "  02:12:14    +13 s  partners-dispatch       failed: chat not found",
+        "  02:13:16    +75 s  demo                    telegram_team_chat_id restored",
+    ]
+
+
+def test_broken_setting_puts_the_value_back_even_after_an_error(conn):
+    conn.row_factory = dict_row
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('telegram_team_chat_id', '-1001')"
+    )
+
+    def value() -> str:
+        return conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'telegram_team_chat_id'"
+        ).fetchone()["value"]
+
+    with pytest.raises(RuntimeError):
+        with broken_setting(conn, "telegram_team_chat_id", "0"):
+            assert value() == "0"
+            raise RuntimeError("the demo stopped halfway")
+    assert value() == "-1001"
+
+
+def test_broken_setting_refuses_a_value_left_by_a_stopped_run(conn):
+    conn.row_factory = dict_row
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('partners_sheet_id', 'broken-sheet-id-for-demo')"
+    )
+    with pytest.raises(SystemExit, match="make n8n-setup"):
+        with broken_setting(conn, "partners_sheet_id", "broken-sheet-id-for-demo"):
+            pass
+    with pytest.raises(SystemExit, match="no telegram_team_chat_id"):
+        with broken_setting(conn, "telegram_team_chat_id", "0"):
+            pass
