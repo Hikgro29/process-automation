@@ -146,6 +146,7 @@
         }
       },
       "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e06",
+      "maxTries": 3,
       "name": "Save to inbox",
       "parameters": {
         "operation": "executeQuery",
@@ -159,8 +160,10 @@
         660,
         -100
       ],
+      "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.9
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
     },
     {
       "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e07",
@@ -187,6 +190,7 @@
         }
       },
       "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e08",
+      "maxTries": 3,
       "name": "Log intake",
       "parameters": {
         "operation": "executeQuery",
@@ -199,8 +203,10 @@
         1100,
         -100
       ],
+      "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.9
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
     },
     {
       "id": "6d0f5f43-7a52-4c3e-9b8e-1f6c2a9d0e09",
