@@ -87,6 +87,15 @@ def test_n8n_app_reads_everything_and_writes_only_module_tables(conn):
     assert not can("DELETE", "partners")
     conn.execute("CREATE TABLE later_table (id int)")
     assert can("SELECT", "later_table")
+    # Identity columns need no rights on their sequences: the role gets none
+    # and still inserts.
+    usage = "SELECT has_sequence_privilege('n8n_app', 'players_id_seq', 'USAGE')"
+    assert not conn.execute(usage).fetchone()[0]
+    conn.execute("SET ROLE n8n_app")
+    conn.execute(
+        "INSERT INTO partner_inbox (channel, external_id) VALUES ('form', 'f-1')"
+    )
+    conn.execute("RESET ROLE")
 
 
 def test_migrate_command_reports_what_it_applied(db_url, monkeypatch, capsys):

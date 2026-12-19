@@ -84,6 +84,6 @@ $$;
 GRANT USAGE ON SCHEMA public TO n8n_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO n8n_app;
 GRANT INSERT, UPDATE ON partner_inbox, partners, automation_log TO n8n_app;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO n8n_app;
+-- No rights on sequences: an identity column takes its next id without them.
 -- Tables created later can be read too; writing to them needs its own GRANT.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO n8n_app;
