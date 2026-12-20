@@ -170,6 +170,51 @@ def test_paths_a_site_keeps_for_itself_name_no_account(conn):
     assert keys == SITE_PATHS
 
 
+# Only the known shapes of a link to an account count there; any other path
+# names no account, whatever its segments look like. One row per shape at least.
+ACCOUNT_LINKS = {
+    # t.me: <user>, <user>/<post>, s/<user>, s/<user>/<post>, boost/<user>
+    "t.me/s/BaronPlays/123": "t.me/baronplays",
+    "t.me/s/boost": None,
+    "t.me/@boost/x": None,
+    "t.me/BaronPlays/notapost": None,
+    # instagram.com: <user>, <user>/reels|tagged|guides, stories/<user>,
+    # stories/<user>/<id>, _u/<user>
+    "https://www.instagram.com/invites/contact/?i=1abc&utm_content=2def": None,
+    "instagram.com/IronWolf/tagged": "instagram.com/ironwolf",
+    "instagram.com/IronWolf/guides": "instagram.com/ironwolf",
+    "instagram.com/stories/IronWolf": "instagram.com/ironwolf",
+    "instagram.com/IronWolf/unknown/page": None,
+    "instagram.com/_u/_u": None,
+    "instagram.com/@_u": None,
+    # x.com: <user>, <user>/status/<id>/..., <user>/media and the other tabs
+    "x.com/RavenRO/media": "x.com/ravenro",
+    "x.com/RavenRO/with_replies": "x.com/ravenro",
+    "x.com/RavenRO/verified_followers": "x.com/ravenro",
+    "x.com/RavenRO/status/1/photo/1": "x.com/ravenro",
+    "x.com/premium": None,
+    "x.com/RavenRO/unknown": None,
+    "x.com/RavenRO/status/notanumber": None,
+    # twitch.tv: <user>, <user>/videos|clips|about|schedule|collections,
+    # <user>/clip/<slug>, subs/<user>
+    "https://www.twitch.tv/subs/GearQueen": "twitch.tv/gearqueen",
+    "https://www.twitch.tv/embed/gearqueen/chat?parent=example.com": None,
+    "twitch.tv/gearqueen/videos": "twitch.tv/gearqueen",
+    "twitch.tv/gearqueen/about": "twitch.tv/gearqueen",
+    "twitch.tv/gearqueen/clips": "twitch.tv/gearqueen",
+    "twitch.tv/gearqueen/schedule": "twitch.tv/gearqueen",
+    "twitch.tv/gearqueen/somethingelse/x": None,
+    "twitch.tv/embed": None,
+}
+
+
+def test_only_the_known_shapes_of_an_account_link_count(conn):
+    keys = {
+        url: one(conn, "SELECT normalize_channel_url(%s)", url) for url in ACCOUNT_LINKS
+    }
+    assert keys == ACCOUNT_LINKS
+
+
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "partners.md"
 
 
@@ -244,7 +289,7 @@ def test_the_handle_is_read_from_the_link_as_written(conn):
 def test_on_account_sites_the_handle_names_the_account_of_the_key(conn):
     # t.me, instagram.com, x.com and twitch.tv: a link without a key has no
     # handle, and a key's account is the handle in lower case.
-    links = [*CHANNEL_KEYS, *VIDEO_LINKS, *SITE_PATHS, *HANDLES]
+    links = [*CHANNEL_KEYS, *VIDEO_LINKS, *SITE_PATHS, *ACCOUNT_LINKS, *HANDLES]
     query = (
         "SELECT p.host, handle_from_url(%s), normalize_channel_url(%s) "
         "FROM url_parts(%s) AS p"
@@ -256,7 +301,7 @@ def test_on_account_sites_the_handle_names_the_account_of_the_key(conn):
             account = key.split("/", 1)[1] if key else None
             assert (handle.lower() if handle else None) == account, url
             checked += 1
-    assert checked >= 40
+    assert checked >= 70
 
 
 def test_nicknames_and_contacts_are_normalised(conn):
