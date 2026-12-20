@@ -314,6 +314,33 @@ def test_ai_failed_reads_the_error_of_the_http_node():
     }
 
 
+def test_ai_failed_reads_the_error_n8n_3_6_8_gave_live():
+    # The item n8n 3.6.8 gave for a request without a key: "error" is an
+    # AxiosError whose message repeats the raw answer, and "details" has n8n's
+    # own message, the status and the API's answer. The reason takes "details".
+    raw = (
+        '{"type":"error","error":{"type":"authentication_error",'
+        '"message":"x-api-key header is required"},"request_id":"req_test"}'
+    )
+    out = ai_failed(
+        {
+            "body": {"messages": [{"content": "SECRET APPLICATION TEXT"}]},
+            "error": {"message": f"401 - {json.dumps(raw)}", "name": "AxiosError"},
+            "details": {
+                "message": "Authorization failed - please check your credentials",
+                "description": "x-api-key header is required",
+                "httpCode": "401",
+                "body": json.loads(raw),
+                "context": {"itemIndex": 0},
+            },
+        }
+    )
+    assert out["reason"] == (
+        "Authorization failed - please check your credentials "
+        "(HTTP 401: authentication_error: x-api-key header is required)"
+    )
+
+
 @pytest.mark.parametrize(
     ("item", "reason"),
     [
