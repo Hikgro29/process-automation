@@ -76,4 +76,21 @@ def test_a_failed_application_keeps_its_failed_step_while_the_batch_goes_on(
         batch[0],
         "Bad request - please check your parameters",
     )
-    assert failed["last_step"] == "sheet_upserted"  # the alert names "Find row"
+    assert failed["last_step"] == "sheet_upserted"  # then the message step
+
+
+def test_a_failed_application_comes_back_with_its_partners_category(
+    conn, add_partner, run_node
+):
+    # The admin alert names the message step of the partner's path: "Telegram
+    # hot" for a new hot partner, "Queued for digest" for warm and cold.
+    for category in ("hot", "warm", None):
+        partner_id = add_partner(category=category) if category else None
+        inbox_id = conn.execute(
+            "INSERT INTO partner_inbox (channel, external_id, partner_id, status) "
+            "VALUES ('form', gen_random_uuid()::text, %s, 'processing') RETURNING id",
+            (partner_id,),
+        ).fetchone()[0]
+        [failed] = run_node(node(DISPATCH, "Mark failed"), inbox_id, "Telegram is down")
+        assert failed["category"] == category
+        assert failed["reason"] == "Telegram is down"

@@ -387,35 +387,46 @@ def test_other_text_and_numbers_stay_as_they_are():
 REASON = "Bad request - please check your parameters"
 
 
-def failure_alert(last_step: str | None, is_repeat: bool = False) -> list[str]:
+def failure_alert(
+    last_step: str | None, is_repeat: bool = False, category: str | None = None
+) -> list[str]:
     """The lines of the admin alert about a failed application."""
     failure = {"id": 727, "reason": REASON, "is_repeat": is_repeat}
     out = run_code(
         DISPATCH["Compose alert"],
-        nodes={"Mark failed": {**failure, "last_step": last_step}, "Process each": {}},
+        nodes={
+            "Mark failed": {**failure, "last_step": last_step, "category": category},
+            "Process each": {},
+        },
     )
     return out["text"].split("\n")
 
 
 @pytest.mark.parametrize(
-    ("last_step", "is_repeat", "step"),
+    ("last_step", "is_repeat", "category", "step"),
     [
-        (None, False, "Register"),
-        ("registered", False, "Score"),
-        ("scored", False, "Route"),
-        ("scored", True, "Upsert row"),
-        ("routed", False, "Upsert row"),
-        ("sheet_upserted", False, "Find row"),
-        ("notified_hot", False, "Finish"),
-        ("queued_for_digest", False, "Finish"),
+        (None, False, None, "Register"),
+        ("registered", False, None, "Score"),
+        ("scored", False, "hot", "Route"),
+        ("scored", True, "hot", "Upsert row"),
+        ("routed", False, "hot", "Upsert row"),
+        # After the sheet row comes the message, which is what usually fails
+        # (make demo-partner-outage): it depends on the partner's path.
+        ("sheet_upserted", False, "hot", "Telegram hot"),
+        ("sheet_upserted", True, "hot", "Telegram repeat"),
+        ("sheet_upserted", True, "cold", "Telegram repeat"),
+        ("sheet_upserted", False, "warm", "Queued for digest"),
+        ("sheet_upserted", False, "cold", "Queued for digest"),
+        ("notified_hot", False, "hot", "Finish"),
+        ("queued_for_digest", False, "warm", "Finish"),
     ],
 )
 def test_the_failure_alert_names_a_node_of_the_process_workflow(
-    last_step, is_repeat, step
+    last_step, is_repeat, category, step
 ):
     # The step after the last action in the journal, by its name in the editor.
     assert step in PROCESS
-    assert failure_alert(last_step, is_repeat) == [
+    assert failure_alert(last_step, is_repeat, category) == [
         "🚨 Automation alert · for admin",
         f'Partners · Process application failed at "{step}": {REASON}',
         "Application #727 stays in the inbox and will be retried.",

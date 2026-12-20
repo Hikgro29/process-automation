@@ -243,11 +243,11 @@ The rule: save first, then process; retry; alert once; lose nothing.
 - **Save first.** Both intakes write the application to `partner_inbox` before any processing. The same message sent twice (same channel, same message id) is stored once: the webhook answers `duplicate: true`, so a sender may safely retry.
 - **Retry a step.** Every database, Google Sheets and Telegram node tries 3 times, 2 seconds apart.
 - **Retry the application.** If processing still fails, the dispatcher marks the application `failed` with the error and puts it back in the queue. It is tried again after 1 minute, then after 2, then 3, up to 10 attempts in all. An application stuck in `processing` for 10 minutes (its run died halfway) is taken again too. Before each application, the run renews the claims of the rest of its batch, so a slow batch is not taken twice (Claude alone may take 3 tries of 60 seconds for one application). Retries are safe: an application is registered once, its saved fields are reused, and its sheet row is found by `Partner ID` and updated, not added twice. Only a message may repeat (see [Known limits](#known-limits)).
-- **Alert once.** When an application fails, the admin gets one Telegram message, not one per retry. n8n tells the dispatcher only the error message, not the node that failed. So the alert names a step after the last one in the journal, and the link opens the failed run in the editor, which shows the exact node. In the failure of `make demo-partner-outage` below, the journal ends with `sheet_upserted`, so the alert names "Find row", the node after it, while the run shows that "Telegram hot" failed:
+- **Alert once.** When an application fails, the admin gets one Telegram message, not one per retry. n8n tells the dispatcher only the error message, not the node that failed. So the alert names the step after the last one in the journal. After the sheet row that is the message of the partner's path, where a failure is most likely: "Telegram hot", "Telegram repeat" or "Queued for digest". The link opens the failed run in the editor, which shows the exact node. In the failure of `make demo-partner-outage` below, the journal of the new hot partner ends with `sheet_upserted`:
 
   ```
   🚨 Automation alert · for admin
-  Partners · Process application failed at "Find row": Bad request - please check your parameters
+  Partners · Process application failed at "Telegram hot": Bad request - please check your parameters
   Application #727 stays in the inbox and will be retried.
   Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/303
   ```
