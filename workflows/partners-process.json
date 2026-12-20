@@ -1717,7 +1717,7 @@
       },
       "position": [
         1320,
-        320
+        480
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -1764,7 +1764,7 @@
       },
       "position": [
         1540,
-        320
+        480
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.httpRequest",
@@ -1779,7 +1779,7 @@
       },
       "position": [
         1760,
-        320
+        480
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -1792,7 +1792,7 @@
       },
       "position": [
         1760,
-        480
+        640
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -1816,7 +1816,7 @@
       },
       "position": [
         1980,
-        320
+        480
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -1842,7 +1842,7 @@
       },
       "position": [
         2200,
-        320
+        480
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -1868,7 +1868,7 @@
       },
       "position": [
         2420,
-        320
+        480
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -1920,7 +1920,7 @@
       },
       "position": [
         1980,
-        480
+        320
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -1956,7 +1956,7 @@
       },
       "position": [
         2200,
-        480
+        320
       ],
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4
@@ -1969,7 +1969,7 @@
       },
       "position": [
         2420,
-        480
+        320
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
@@ -1996,7 +1996,7 @@
       },
       "position": [
         2640,
-        480
+        320
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.telegram",
@@ -2023,7 +2023,7 @@
       },
       "position": [
         2860,
-        580
+        420
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",

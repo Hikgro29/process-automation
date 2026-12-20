@@ -123,6 +123,13 @@ def test_only_a_request_that_failed_brings_the_daily_alert():
         ("Claude: extract fields", "AI failed", "Mark AI alerted")
     ]
     assert paths("Read answer", "Mark AI alerted") == []
+    # The alert branch runs first: n8n (executionOrder v1) runs the branches of
+    # one output from the top node down, each to its end. So a failure in the
+    # alert fails the attempt before the application is saved and registered,
+    # and Process still ends with Log finished.
+    assert WORKFLOW["settings"]["executionOrder"] == "v1"
+    alert, validate = NODES["Mark AI alerted"], NODES["Validate"]
+    assert alert["position"][1] < validate["position"][1]
     # Mark first, then send; only the first failure in 24 hours goes on.
     assert next_nodes("Mark AI alerted") == [(0, "First today?")]
     [condition] = NODES["First today?"]["parameters"]["conditions"]["conditions"]
