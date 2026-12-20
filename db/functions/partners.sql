@@ -123,6 +123,8 @@ BEGIN
     ELSE
         RETURN v_host || '/' || lower(v_path);
     END IF;
+    -- Creators write x.com/@RavenRO for x.com/RavenRO; these sites have no @ in links.
+    v_account := regexp_replace(v_account, '^@', '');
     RETURN CASE WHEN v_account ~ v_shape AND v_account <> ALL (v_reserved)
                 THEN v_host || '/' || v_account END;
 END
@@ -157,10 +159,11 @@ CREATE OR REPLACE FUNCTION handle_from_url(url text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN p.host IN ('t.me', 'instagram.com', 'x.com', 'twitch.tv') THEN (
-            -- the segment that the key names, as the link writes it
-            SELECT s.segment
+            -- the segment that the key names, as the link writes it, without an @
+            SELECT regexp_replace(s.segment, '^@', '')
             FROM unnest(string_to_array(p.path, '/')) WITH ORDINALITY AS s(segment, n)
-            WHERE lower(s.segment) = split_part(normalize_channel_url(url), '/', 2)
+            WHERE lower(regexp_replace(s.segment, '^@', ''))
+                  = split_part(normalize_channel_url(url), '/', 2)
             ORDER BY s.n
             LIMIT 1)
         ELSE (regexp_match(p.path, CASE

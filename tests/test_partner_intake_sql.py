@@ -156,6 +156,10 @@ SITE_PATHS = {
     "twitch.tv/directory/game/X": None,
     "twitch.tv/gearqueen/clip/xyz": "twitch.tv/gearqueen",
     "twitch.tv/abc": None,  # too short for a Twitch username
+    # Creators write the account with an @ the site does not use in its links.
+    "instagram.com/@IronWolf": "instagram.com/ironwolf",
+    "t.me/@BaronPlays": "t.me/baronplays",
+    "https://x.com/@RavenRO/status/1": "x.com/ravenro",
 }
 
 
@@ -226,6 +230,9 @@ HANDLES = {
     "instagram.com/stories/IronWolf/123": "IronWolf",
     "instagram.com/p/C0d3x": None,
     "youtu.be/dQw4w9WgXcQ": None,
+    "instagram.com/@IronWolf/": "IronWolf",
+    "t.me/@BaronPlays": "BaronPlays",
+    "x.com/@RavenRO": "RavenRO",
 }
 
 
