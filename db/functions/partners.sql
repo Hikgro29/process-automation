@@ -572,6 +572,24 @@ LANGUAGE sql AS $$
     SELECT EXISTS (SELECT 1 FROM marked)
 $$;
 
+-- True at most once in 24 hours: when Claude cannot be reached, the admin gets
+-- one alert a day, not one per application. The journal row 'ai_alerted' is the
+-- mark, and the caller sends the alert only on true: mark first, then send, as
+-- with mark_inbox_alerted. The lock makes two runs at once agree on one alert.
+CREATE OR REPLACE FUNCTION mark_ai_alerted(p_inbox_id bigint) RETURNS boolean
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('partners-ai-alert'));
+    IF EXISTS (SELECT 1 FROM automation_log
+               WHERE action = 'ai_alerted' AND logged_at > now() - interval '24 hours') THEN
+        RETURN false;
+    END IF;
+    INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)
+    VALUES ('partners-process', 'partner_inbox', p_inbox_id::text, 'ai_alerted', 'ok', NULL);
+    RETURN true;
+END
+$$;
+
 -- The managers heard about these partners (hot alert or morning digest).
 -- Returns how many were marked now; already marked ones are left alone.
 CREATE OR REPLACE FUNCTION mark_partner_notified(p_partner_ids bigint[]) RETURNS integer

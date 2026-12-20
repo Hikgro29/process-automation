@@ -643,6 +643,59 @@ def test_admin_is_alerted_once_per_application(conn):
     assert one(conn, "SELECT mark_inbox_alerted(%s)", inbox_id) is False
 
 
+def ai_alerts(conn) -> list[tuple]:
+    return conn.execute(
+        "SELECT workflow, entity_type, entity_id, action, result, error "
+        "FROM automation_log WHERE action = 'ai_alerted' ORDER BY id"
+    ).fetchall()
+
+
+def test_claude_alert_goes_out_at_most_once_in_24_hours(conn):
+    first = add_inbox(conn, "discord", "Hi!")
+    second = add_inbox(conn, "email", "Hello!")
+    assert one(conn, "SELECT mark_ai_alerted(%s)", first) is True
+    alert = ("partners-process", "partner_inbox", str(first), "ai_alerted", "ok", None)
+    assert ai_alerts(conn) == [alert]
+    assert one(conn, "SELECT mark_ai_alerted(%s)", second) is False
+    assert ai_alerts(conn) == [alert]
+    move = (
+        "UPDATE automation_log SET logged_at = now() - %s * interval '1 hour' "
+        "WHERE action = 'ai_alerted'"
+    )
+    conn.execute(move, (23,))
+    assert one(conn, "SELECT mark_ai_alerted(%s)", second) is False
+    conn.execute(move, (25,))
+    assert one(conn, "SELECT mark_ai_alerted(%s)", second) is True
+    assert len(ai_alerts(conn)) == 2
+
+
+def test_two_runs_at_once_send_one_claude_alert(conn, db_url):
+    first = add_inbox(conn, "discord", "Hi!")
+    second = add_inbox(conn, "email", "Hello!")
+    conn.commit()
+    # The transaction stays open and holds the lock.
+    assert one(conn, "SELECT mark_ai_alerted(%s)", first) is True
+    outcome = {}
+
+    def mark_second() -> None:
+        try:
+            with connect(db_url) as other:
+                outcome["first"] = one(other, "SELECT mark_ai_alerted(%s)", second)
+        except Exception as error:  # checked below, in the test's own thread
+            outcome["error"] = error
+
+    worker = threading.Thread(target=mark_second)
+    worker.start()
+    worker.join(timeout=0.5)
+    assert worker.is_alive()  # waits until the first run commits its mark
+    conn.commit()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert outcome.get("error") is None
+    assert outcome["first"] is False
+    assert len(ai_alerts(conn)) == 1
+
+
 def test_partners_are_marked_notified_once(conn, add_partner):
     ids = [add_partner(nickname="IronWolf"), add_partner(nickname="GearQueen")]
     assert one(conn, "SELECT mark_partner_notified(%s)", ids) == 2
@@ -656,5 +709,6 @@ def test_n8n_app_can_run_the_intake(conn):
     assert one(conn, "SELECT renew_inbox_claims(%s)", inbox_id) == 1
     assert register(conn, inbox_id)["is_repeat"] is False
     conn.execute("SELECT finish_inbox(%s)", (inbox_id,))
+    assert one(conn, "SELECT mark_ai_alerted(%s)", inbox_id) is True
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         conn.execute("DELETE FROM partners")
