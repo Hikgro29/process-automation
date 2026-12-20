@@ -244,13 +244,17 @@ def read_google_key(env: dict[str, str]) -> dict | None:
 
 
 def import_credentials(credentials: list[dict]) -> None:
-    """Copy a credentials file into the n8n container, import it, delete both copies."""
+    """Copy a credentials file into the n8n container, import it, delete both copies.
+
+    The file holds the secrets in plain text, so the copy in the container is
+    deleted whatever happens, also when the copy itself is interrupted.
+    """
     with tempfile.TemporaryDirectory() as folder:
         local = Path(folder) / "credentials.json"
         local.write_text(json.dumps(credentials), encoding="utf-8")
         local.chmod(0o644)  # the n8n user in the container must be able to read it
-        compose("cp", str(local), f"n8n:{CONTAINER_CREDENTIALS}", capture=True)
         try:
+            compose("cp", str(local), f"n8n:{CONTAINER_CREDENTIALS}", capture=True)
             n8n_cli("import:credentials", f"--input={CONTAINER_CREDENTIALS}")
         finally:
             compose("exec", "-T", "n8n", "rm", "-f", CONTAINER_CREDENTIALS)

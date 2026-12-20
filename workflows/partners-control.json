@@ -414,7 +414,7 @@
       "parameters": {
         "operation": "executeQuery",
         "options": {
-          "queryReplacement": "={{ ['partners-control', 'partners', String($json.r.updated), 'synced', 'ok', null] }}"
+          "queryReplacement": "={{ ['partners-control', 'partners', String($json.r.updated), 'synced', 'ok', $json.r.ignored > 0 ? 'rows ignored: ' + $json.r.ignored + ' (unknown Partner ID or Status, or a Partner code of another partner)' : null] }}"
         },
         "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
       },

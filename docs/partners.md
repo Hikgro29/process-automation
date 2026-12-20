@@ -180,7 +180,7 @@ To send a manager on vacation, the team types `yes` in `On vacation`; the next n
 
 "Partners · Deadlines" runs every hour at :05.
 
-1. It reads the `Applications` tab and copies people's edits into the database: `Status`, `Manager` and `Partner code`. When a status first leaves `new`, the time of this run becomes the partner's first response and goes into the `First response` column, so it is accurate to the hour. If that write ever fails, the next run fills the blank cell from the database.
+1. It reads the `Applications` tab and copies people's edits into the database: `Status`, `Manager` and `Partner code`. When a status first leaves `new`, the time of this run becomes the partner's first response and goes into the `First response` column, so it is accurate to the hour. If that write ever fails, the next run fills the blank cell from the database. A row it cannot use is ignored whole: an unknown `Partner ID` or status (a typo such as `in progres`), or a partner code that belongs to another partner. The journal's `synced` line then says how many rows were ignored.
 2. It writes each manager's number of partners in work into the `In work` column of the `Managers` tab.
 3. It sends what is due:
    - a **reminder** to the manager when an application is still `new` 4 hours after the first application (hot), or 24 hours after the morning digest that listed it (warm and cold: that digest is when the manager first hears of them). Until a digest has listed it, the 24 hours count from the application. A partner without a manager is reminded to the head of partnerships;
@@ -242,12 +242,12 @@ The rule: save first, then process; retry; alert once; lose nothing.
 
 - **Save first.** Both intakes write the application to `partner_inbox` before any processing. The same message sent twice (same channel, same message id) is stored once: the webhook answers `duplicate: true`, so a sender may safely retry.
 - **Retry a step.** Every database, Google Sheets and Telegram node tries 3 times, 2 seconds apart.
-- **Retry the application.** If processing still fails, the dispatcher marks the application `failed` with the error and puts it back in the queue. It is tried again after 1 minute, then after 2, then 3, up to 10 attempts in all. An application stuck in `processing` for 10 minutes (its run died halfway) is taken again too. Before each application, the run renews the claims of the rest of its batch, so a slow batch is not taken twice (Claude alone may take 3 tries of 60 seconds for one application). Retries are safe: an application is registered once, its saved fields are reused, and its sheet row is found by `Partner ID` and updated, not added twice.
-- **Alert once.** When an application fails, the admin gets one Telegram message, not one per retry. n8n tells the dispatcher only the error message, so the failed step comes from the journal, and the link opens the failed run in the editor, which shows the exact node:
+- **Retry the application.** If processing still fails, the dispatcher marks the application `failed` with the error and puts it back in the queue. It is tried again after 1 minute, then after 2, then 3, up to 10 attempts in all. An application stuck in `processing` for 10 minutes (its run died halfway) is taken again too. Before each application, the run renews the claims of the rest of its batch, so a slow batch is not taken twice (Claude alone may take 3 tries of 60 seconds for one application). Retries are safe: an application is registered once, its saved fields are reused, and its sheet row is found by `Partner ID` and updated, not added twice. Only a message may repeat (see [Known limits](#known-limits)).
+- **Alert once.** When an application fails, the admin gets one Telegram message, not one per retry. n8n tells the dispatcher only the error message, not the node that failed. So the alert names a step after the last one in the journal, and the link opens the failed run in the editor, which shows the exact node. In the failure of `make demo-partner-outage` below, the journal ends with `sheet_upserted`, so the alert names "Find row", the node after it, while the run shows that "Telegram hot" failed:
 
   ```
   🚨 Automation alert · for admin
-  Partners · Process application failed at "Notify" after 3 tries: Bad request - please check your parameters
+  Partners · Process application failed at "Find row": Bad request - please check your parameters
   Application #727 stays in the inbox and will be retried.
   Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/303
   ```
@@ -307,6 +307,7 @@ partner-outage: PASS (5 checks)
 - **No alert while the database is down.** The alert workflows read the admin's chat id from `app_settings`. If PostgreSQL itself is down, no alert goes out; the failed runs stay visible in n8n's list of runs. A production setup would add an outside uptime check.
 - **Messages to the bot sent while the database is down are lost.** n8n answers Telegram as soon as a message arrives, before the bot saves it. If the save fails 3 times, 2 seconds apart, the message is gone, and Telegram does not send it again. The form is safer: its webhook answers only after the save, so a sender whose application was not saved gets no `202` answer and can send it again.
 - **After 10 failed attempts** an application stays `failed` and is not retried any more. A person fixes the cause and puts it back in the queue, for example in `make psql`: `UPDATE partner_inbox SET status = 'new', attempts = 0, alerted_at = NULL WHERE id = <id>;`. The two resets matter: with the old count the next failure would not be retried, and with the old `alerted_at` it would send no alert.
+- **A hot alert can come twice.** It goes out before the partner is marked as notified and before the application is closed. If one of those later steps fails, the retry processes the application again and sends the alert again; the same goes for a "wrote again" note. A retry never loses a message, but it may repeat one.
 - **A hot alert goes out only for a new partner.** If a known partner turns hot on a repeat application, the manager gets the "wrote again" note, not the hot alert, and the partner is not in the morning digest (it lists warm and cold only). The 4-hour rule of [Deadlines](#deadlines) then applies, counted from the first application: the reminder goes out at the first hourly run after that time, if the status is still `new` and no reminder went out before.
 
 ## Workflows as code

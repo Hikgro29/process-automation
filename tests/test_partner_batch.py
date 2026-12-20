@@ -52,7 +52,7 @@ def test_a_failed_application_keeps_its_failed_step_while_the_batch_goes_on(
     ]
     run_node(node(DISPATCH, "Claim"))
     # Process each runs the batch in id order, every run starting with Renew
-    # claims. The first application logs four steps and fails at Notify; the
+    # claims. The first application logs four steps and fails at Telegram; the
     # other two finish.
     renewed = []
     for inbox_id in batch:
@@ -76,4 +76,4 @@ def test_a_failed_application_keeps_its_failed_step_while_the_batch_goes_on(
         batch[0],
         "Bad request - please check your parameters",
     )
-    assert failed["last_step"] == "sheet_upserted"  # the alert names "Notify"
+    assert failed["last_step"] == "sheet_upserted"  # the alert names "Find row"

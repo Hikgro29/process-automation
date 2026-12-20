@@ -7,6 +7,9 @@ as a new tunnel address.
 
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -37,5 +40,28 @@ def set_env_value(path: Path, key: str, value: str) -> bool:
         new_lines.append(new_line)
     if new_lines == old_lines:
         return False
-    path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    replace_text(path, "\n".join(new_lines) + "\n")
     return True
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Give a file new text in one step: a crash leaves the old file or the new one.
+
+    The text goes into a temporary file in the same folder, which then takes the
+    file's place with os.replace. The file keeps its permissions; a new file is
+    for its owner only, as fits a file of secrets.
+    """
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    handle, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise

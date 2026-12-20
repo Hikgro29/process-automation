@@ -1,7 +1,9 @@
 """The ops commands without Docker or network: pure helpers, the rest against fakes."""
 
 import json
+import os
 import re
+import stat
 import subprocess
 import urllib.error
 import uuid
@@ -59,6 +61,41 @@ def test_set_env_value_reports_no_change(tmp_path):
     env = tmp_path / ".env"
     env.write_text("N8N_WEBHOOK_URL=https://a-b.trycloudflare.com/\n")
     assert not set_env_value(env, "N8N_WEBHOOK_URL", "https://a-b.trycloudflare.com/")
+
+
+def test_set_env_value_keeps_the_file_permissions(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_DB=game\n")
+    for mode in (0o600, 0o640):
+        env.chmod(mode)
+        assert set_env_value(
+            env, "N8N_WEBHOOK_URL", f"https://mode-{mode:o}.trycloudflare.com/"
+        )
+        assert stat.S_IMODE(env.stat().st_mode) == mode
+    # A new file holds secrets too: only its owner may read it.
+    new = tmp_path / "new.env"
+    assert set_env_value(new, "POSTGRES_DB", "game")
+    assert stat.S_IMODE(new.stat().st_mode) == 0o600
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".env", "new.env"]
+
+
+def test_set_env_value_replaces_the_file_in_one_step(tmp_path, monkeypatch):
+    # The new text goes into a temporary file that then takes the place of
+    # .env: a crash leaves the old file or the new one, never half of it.
+    env = tmp_path / ".env"
+    env.write_text(
+        "POSTGRES_DB=game\nN8N_WEBHOOK_URL=https://old-a-b.trycloudflare.com/\n"
+    )
+    before = env.read_text()
+
+    def crash(source, target):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(os, "replace", crash)
+    with pytest.raises(OSError, match="No space left"):
+        set_env_value(env, "N8N_WEBHOOK_URL", "https://new-c-d.trycloudflare.com/")
+    assert env.read_text() == before
+    assert [path.name for path in tmp_path.iterdir()] == [".env"]  # nothing left over
 
 
 def test_read_env_gives_empty_strings_and_skips_comments(tmp_path):
@@ -251,6 +288,41 @@ def test_credentials_appear_when_their_values_exist():
         "ckIntakeToken001",
         "ckAnthropicKey01",
     ]
+
+
+@pytest.mark.parametrize("stop_at", [None, "cp", "import:credentials"])
+def test_the_credentials_file_leaves_the_container_whatever_happens(
+    monkeypatch, stop_at
+):
+    # The file holds every secret in plain text. A copy that is interrupted
+    # (the file may be in the container already) or an import that fails must
+    # not leave it there.
+    calls = []
+
+    def compose(*args, capture=False):
+        calls.append(args)
+        if args[0] == stop_at:
+            raise KeyboardInterrupt
+        return ""
+
+    def n8n_cli(*args):
+        calls.append(("n8n", *args))
+        if args[0] == stop_at:
+            raise SystemExit(
+                "Failed: docker compose exec -T n8n n8n import:credentials"
+            )
+
+    monkeypatch.setattr(n8n, "compose", compose)
+    monkeypatch.setattr(n8n, "n8n_cli", n8n_cli)
+    if stop_at is None:
+        n8n.import_credentials(build_credentials(ENV))
+    else:
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            n8n.import_credentials(build_credentials(ENV))
+    copy = calls[0]
+    assert copy[0] == "cp" and copy[2] == f"n8n:{n8n.CONTAINER_CREDENTIALS}"
+    assert calls[-1] == ("exec", "-T", "n8n", "rm", "-f", n8n.CONTAINER_CREDENTIALS)
+    assert not os.path.exists(copy[1])  # the local copy is gone too
 
 
 def test_app_settings_switch_ai_on_with_a_key():

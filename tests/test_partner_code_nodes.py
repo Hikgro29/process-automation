@@ -36,15 +36,14 @@ def load_nodes(file_name: str) -> dict[str, dict]:
 
 INTAKE = load_nodes("partners-intake-webhook.json")
 PROCESS = load_nodes("partners-process.json")
+DISPATCH = load_nodes("partners-dispatch.json")
+CONTROL = load_nodes("partners-control.json")
 
 
-def run_code(node: dict, items=(), nodes=None) -> dict:
-    """The json of the one item a Code node returns.
-
-    n8n takes a single item or a list of items; both come back as one json.
-    """
+def run_js(code: str, items=(), nodes=None):
+    """What the code returns for these input items and earlier nodes."""
     payload = {
-        "code": node["parameters"]["jsCode"],
+        "code": code,
         "input": list(items),
         "nodes": nodes or {},
         "execution": {"id": "1"},
@@ -58,10 +57,25 @@ def run_code(node: dict, items=(), nodes=None) -> dict:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    out = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def run_code(node: dict, items=(), nodes=None) -> dict:
+    """The json of the one item a Code node returns.
+
+    n8n takes a single item or a list of items; both come back as one json.
+    """
+    out = run_js(node["parameters"]["jsCode"], items, nodes)
     items = out if isinstance(out, list) else [out]
     assert len(items) == 1 and list(items[0]) == ["json"], items
     return items[0]["json"]
+
+
+def query_parameters(node: dict, items=(), nodes=None) -> list:
+    """The Query Parameters of a Postgres node: an n8n expression "={{ ... }}"."""
+    expression = node["parameters"]["options"]["queryReplacement"]
+    assert expression.startswith("={{ ") and expression.endswith(" }}"), expression
+    return run_js(f"return ({expression[4:-3]});", items, nodes)
 
 
 # --- Check application ------------------------------------------------------
@@ -366,3 +380,78 @@ def test_other_text_and_numbers_stay_as_they_are():
     out = row_fields(row)
     assert out == row
     assert list(out) == list(row)  # the columns keep their order
+
+
+# --- Compose alert (Partners · Dispatch) ------------------------------------
+
+REASON = "Bad request - please check your parameters"
+
+
+def failure_alert(last_step: str | None, is_repeat: bool = False) -> list[str]:
+    """The lines of the admin alert about a failed application."""
+    failure = {"id": 727, "reason": REASON, "is_repeat": is_repeat}
+    out = run_code(
+        DISPATCH["Compose alert"],
+        nodes={"Mark failed": {**failure, "last_step": last_step}, "Process each": {}},
+    )
+    return out["text"].split("\n")
+
+
+@pytest.mark.parametrize(
+    ("last_step", "is_repeat", "step"),
+    [
+        (None, False, "Register"),
+        ("registered", False, "Score"),
+        ("scored", False, "Route"),
+        ("scored", True, "Upsert row"),
+        ("routed", False, "Upsert row"),
+        ("sheet_upserted", False, "Find row"),
+        ("notified_hot", False, "Finish"),
+        ("queued_for_digest", False, "Finish"),
+    ],
+)
+def test_the_failure_alert_names_a_node_of_the_process_workflow(
+    last_step, is_repeat, step
+):
+    # The step after the last action in the journal, by its name in the editor.
+    assert step in PROCESS
+    assert failure_alert(last_step, is_repeat) == [
+        "🚨 Automation alert · for admin",
+        f'Partners · Process application failed at "{step}": {REASON}',
+        "Application #727 stays in the inbox and will be retried.",
+    ]
+
+
+# --- Log synced (Partners · Deadlines) --------------------------------------
+
+
+def test_the_journal_says_how_many_sheet_rows_the_sync_ignored(
+    conn, add_partner, run_node
+):
+    partner_id = add_partner()
+    row = {"Partner ID": partner_id, "Manager": "", "Partner code": ""}
+    rows = [
+        {**row, "Status": "in progress"},
+        {**row, "Status": "in progres"},  # a typo
+        {**row, "Partner ID": 999999, "Status": "new"},  # nobody has this id
+    ]
+    for synced in (rows, rows[:1]):
+        [result] = run_node(CONTROL["Sync"], json.dumps(synced))
+        log = CONTROL["Log synced"]
+        run_node(log, *query_parameters(log, items=[result]))
+    journal = conn.execute(
+        "SELECT workflow, entity_type, entity_id, action, result, error "
+        "FROM automation_log ORDER BY id"
+    ).fetchall()
+    assert journal == [
+        (
+            "partners-control",
+            "partners",
+            "1",
+            "synced",
+            "ok",
+            "rows ignored: 2 (unknown Partner ID or Status, "
+            "or a Partner code of another partner)",
+        ),
+        ("partners-control", "partners", "0", "synced", "ok", None),
+    ]
