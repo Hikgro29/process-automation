@@ -434,6 +434,64 @@ def test_same_nickname_counts_only_on_a_known_platform(conn):
     assert register_form(nickname="Duke") != duke  # platform unknown: not enough
 
 
+def register_form(conn, **form) -> dict:
+    return register(conn, add_inbox(conn, "form", form_fields=form))
+
+
+def test_two_channel_links_are_two_partners_whatever_the_nickname(conn):
+    # A common display name: two YouTube creators who both call themselves Alex.
+    gaming = register_form(
+        conn,
+        nickname="Alex",
+        platform="youtube",
+        channel_url="https://www.youtube.com/@alexgaming",
+        email="alex.gaming@example.com",
+    )
+    plays = register_form(
+        conn,
+        nickname="Alex",
+        platform="youtube",
+        channel_url="youtube.com/@alexplays",
+        email="alex.plays@example.com",
+    )
+    assert plays["partner_id"] != gaming["partner_id"]
+    assert (plays["is_repeat"], plays["applications_count"]) == (False, 1)
+    keys = conn.execute("SELECT channel_key, contact_key FROM partners ORDER BY id")
+    assert keys.fetchall() == [
+        ("youtube.com/@alexgaming", "alex.gaming@example.com"),
+        ("youtube.com/@alexplays", "alex.plays@example.com"),
+    ]
+
+
+def test_a_nickname_merges_when_one_side_has_no_link(conn):
+    # The application has no link: it joins the partner with the nickname.
+    linked = register_form(
+        conn,
+        nickname="Alex",
+        platform="youtube",
+        channel_url="https://www.youtube.com/@alexgaming",
+        email="alex.gaming@example.com",
+    )
+    unlinked = register_form(
+        conn, nickname="alex", platform="youtube", email="alex@example.com"
+    )
+    assert unlinked["partner_id"] == linked["partner_id"]
+    assert unlinked["is_repeat"] is True
+    # The partner has no link: the application's link joins it and becomes its key.
+    first = register_form(
+        conn, nickname="Duke", platform="twitch", email="duke@example.com"
+    )
+    second = register_form(
+        conn,
+        nickname="Duke",
+        platform="twitch",
+        channel_url="https://twitch.tv/Duke",
+        email="duke.streams@example.com",
+    )
+    assert second["partner_id"] == first["partner_id"]
+    assert partner(conn, first["partner_id"])["channel_key"] == "twitch.tv/duke"
+
+
 def test_same_contact_is_one_partner_and_fills_the_gaps(conn):
     email = add_inbox(
         conn,
