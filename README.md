@@ -79,7 +79,8 @@ outside accounts ([how to set them up](docs/partners.md#before-the-first-run)):
     the Google credential is skipped silently. The next line says
     `AI extraction: on.` with a Claude key and `AI extraction: off (...)` without
     one. Then `make n8n-deploy` loads the workflows from `workflows/` into n8n and
-    publishes them.
+    publishes them. Its last line says whether Telegram sends the bot's messages to
+    the tunnel.
 11. Run the demos, for example `make demo-partner-multichannel`
     ([what each one shows](docs/partners.md#run-the-demos)).
 

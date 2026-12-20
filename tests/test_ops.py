@@ -3,19 +3,22 @@
 import json
 import re
 import subprocess
+import urllib.error
 import uuid
 
 import pytest
 
-from ops import tunnel
+from ops import n8n, tunnel
 from ops.env import read_env, set_env_value
 from ops.n8n import (
     WORKFLOW_FILES,
     WORKFLOWS_DIR,
     ai_status,
     app_settings,
+    bot_webhook_problem,
     build_credentials,
     chats_from_updates,
+    check_bot_webhook,
     normalize_workflow,
     publish_order,
     with_public_trigger_ids,
@@ -479,3 +482,84 @@ def test_chats_from_updates_lists_each_chat_once():
         {"id": -1001234567890, "type": "supergroup", "name": "Studio team"},
     ]
     assert chats_from_updates({"ok": True, "result": []}) == []
+
+
+TUNNEL = "https://new-c-d.trycloudflare.com/"
+BOT_ENV = {"TELEGRAM_BOT_TOKEN": "123:secret-token", "N8N_WEBHOOK_URL": TUNNEL}
+
+
+def test_bot_webhook_problem_wants_the_tunnel_address():
+    at_tunnel = {"url": TUNNEL + "webhook/abc/webhook", "pending_update_count": 0}
+    assert bot_webhook_problem(at_tunnel, TUNNEL) is None
+    assert bot_webhook_problem({"url": ""}, TUNNEL) == "the bot has no webhook"
+    old = {
+        "url": "https://old-a-b.trycloudflare.com/webhook/abc/webhook",
+        "last_error_message": "Failed to resolve host: Name or service not known",
+    }
+    assert bot_webhook_problem(old, TUNNEL) == (
+        "the bot's webhook points to another address "
+        "(Telegram: Failed to resolve host: Name or service not known)"
+    )
+
+
+def fake_telegram(monkeypatch, answers):
+    """Telegram's getWebhookInfo answers, one per question; the last one repeats."""
+    asked = []
+
+    def telegram_get(token, method):
+        asked.append(method)
+        answer = answers[min(len(asked), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(n8n, "telegram_get", telegram_get)
+    monkeypatch.setattr(n8n.time, "sleep", lambda seconds: None)
+    return asked
+
+
+def test_deploy_check_warns_at_once_without_a_tunnel(monkeypatch, capsys):
+    asked = fake_telegram(monkeypatch, [{"url": ""}])
+    check_bot_webhook({**BOT_ENV, "N8N_WEBHOOK_URL": ""})
+    assert asked == []
+    out = capsys.readouterr().out
+    assert "Warning" in out
+    assert "N8N_WEBHOOK_URL is empty" in out
+    assert "make tunnel" in out
+
+
+def test_deploy_check_waits_for_n8n_to_register_the_webhook(monkeypatch, capsys):
+    # n8n switches the published workflows on a few seconds after the command.
+    asked = fake_telegram(
+        monkeypatch, [{"url": ""}, {"url": ""}, {"url": TUNNEL + "webhook/x/webhook"}]
+    )
+    check_bot_webhook(BOT_ENV)
+    assert asked == ["getWebhookInfo"] * 3
+    out = capsys.readouterr().out
+    assert "Warning" not in out
+    assert "Telegram bot: webhook at the tunnel address." in out
+
+
+def test_deploy_check_warns_when_the_webhook_never_comes(monkeypatch, capsys):
+    monkeypatch.setattr(n8n, "WEBHOOK_CHECK_S", 0)
+    fake_telegram(monkeypatch, [{"url": ""}])
+    check_bot_webhook(BOT_ENV)
+    out = capsys.readouterr().out
+    assert "Warning: the Telegram bot gets no messages: the bot has no webhook." in out
+    assert "make tunnel" in out
+    assert "123:secret-token" not in out
+
+
+def test_deploy_check_survives_an_unreachable_telegram(monkeypatch, capsys):
+    fake_telegram(monkeypatch, [urllib.error.URLError("no network")])
+    check_bot_webhook(BOT_ENV)
+    out = capsys.readouterr().out
+    assert "could not ask Telegram" in out
+    assert "123:secret-token" not in out
+
+
+def test_deploy_check_skips_a_stack_without_a_bot(monkeypatch, capsys):
+    asked = fake_telegram(monkeypatch, [{"url": ""}])
+    check_bot_webhook({**BOT_ENV, "TELEGRAM_BOT_TOKEN": ""})
+    assert asked == []
+    assert capsys.readouterr().out == ""

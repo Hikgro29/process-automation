@@ -83,6 +83,16 @@ belongs to the published workflow "Partners · Intake (Telegram)". Unpublish it:
     docker compose exec n8n n8n unpublish:workflow --id=ckPartnersIntkTg
 then run this command again, and make n8n-deploy to publish the workflow back."""
 
+# A deploy only marks the workflows as published; n8n switches them on by itself.
+# On 3.6.8 it took about 10 s, and about 30 s when Telegram refused the webhook.
+WEBHOOK_CHECK_S = 60
+NO_TUNNEL_ADDRESS = """Warning: N8N_WEBHOOK_URL is empty in .env, so the Telegram bot gets
+no messages: Telegram delivers them only to a public https address. The other
+workflows and the demos work. For the bot: make tunnel, then make n8n-deploy."""
+NO_BOT_WEBHOOK = """Warning: the Telegram bot gets no messages: {problem}.
+The other workflows and the demos work. The tunnel is probably down: make tunnel
+(it starts a new tunnel if the old one has died), then make n8n-deploy."""
+
 
 def run(*command: str, capture: bool = False) -> str:
     """Run a command in the project folder; stop with its output if it fails."""
@@ -295,7 +305,8 @@ def deploy() -> None:
     files = sorted(WORKFLOWS_DIR.glob("*.json"))
     if not files:
         raise SystemExit("No workflow files in workflows/.")
-    key = require(read_env(ENV_PATH), "N8N_ENCRYPTION_KEY")
+    env = read_env(ENV_PATH)
+    key = require(env, "N8N_ENCRYPTION_KEY")
     workflows = []
     for path in files:
         workflow = json.loads(path.read_text(encoding="utf-8"))
@@ -312,6 +323,65 @@ def deploy() -> None:
     print(
         f"Published {len(workflows)} workflows. n8n switches to them within about 15 s."
     )
+    check_bot_webhook(env)
+
+
+def check_bot_webhook(env: dict[str, str]) -> None:
+    """After a deploy: does Telegram send the bot's messages to the tunnel?
+
+    The deploy cannot see whether n8n managed to register the bot's webhook, and
+    n8n only logs a failure. Telegram knows where it sends the messages.
+    """
+    token = env.get("TELEGRAM_BOT_TOKEN", "")
+    tunnel_url = env.get("N8N_WEBHOOK_URL", "")
+    if not token:
+        return
+    if not tunnel_url:
+        print(NO_TUNNEL_ADDRESS)
+        return
+    deadline = time.monotonic() + WEBHOOK_CHECK_S
+    waiting = False
+    while True:
+        try:
+            info = telegram_get(token, "getWebhookInfo")
+        except (OSError, ValueError) as error:
+            print(f"Warning: could not ask Telegram about the bot's webhook ({error}).")
+            return
+        problem = bot_webhook_problem(info, tunnel_url)
+        if problem is None:
+            print("Telegram bot: webhook at the tunnel address.")
+            return
+        if time.monotonic() > deadline:
+            print(NO_BOT_WEBHOOK.format(problem=problem))
+            return
+        if not waiting:
+            print(f"Waiting for the bot's webhook (up to {WEBHOOK_CHECK_S} s)...")
+            waiting = True
+        time.sleep(2)
+
+
+def bot_webhook_problem(info: dict, tunnel_url: str) -> str | None:
+    """Why the bot's messages do not go to the tunnel; None if they do.
+
+    info is Telegram's getWebhookInfo result, tunnel_url is N8N_WEBHOOK_URL.
+    """
+    url = info.get("url", "")
+    if tunnel_url and url.startswith(tunnel_url):
+        return None
+    if url:
+        problem = "the bot's webhook points to another address"
+    else:
+        problem = "the bot has no webhook"
+    if info.get("last_error_message"):
+        problem += f" (Telegram: {info['last_error_message']})"
+    return problem
+
+
+def telegram_get(token: str, method: str) -> dict:
+    """The result of a Telegram Bot API method that takes no parameters."""
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        return json.load(response)["result"]
 
 
 def called_workflows(workflow: dict) -> set[str]:
