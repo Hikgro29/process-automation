@@ -129,14 +129,15 @@ END
 $$;
 
 -- The platform a link points to: 'youtube', 'twitch', 'tiktok', 'instagram',
--- 'telegram' (t.me) or 'other'. NULL when there is no link.
+-- 'telegram' (t.me) or 'other'. Short links to one video or clip count too.
+-- NULL when there is no link.
 CREATE OR REPLACE FUNCTION platform_from_url(url text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN p.host IS NULL THEN NULL
         WHEN p.host IN ('youtube.com', 'youtu.be') THEN 'youtube'
-        WHEN p.host = 'twitch.tv' THEN 'twitch'
-        WHEN p.host = 'tiktok.com' THEN 'tiktok'
+        WHEN p.host IN ('twitch.tv', 'clips.twitch.tv') THEN 'twitch'
+        WHEN p.host IN ('tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com') THEN 'tiktok'
         WHEN p.host = 'instagram.com' THEN 'instagram'
         WHEN p.host = 't.me' THEN 'telegram'
         ELSE 'other'
@@ -144,18 +145,29 @@ LANGUAGE sql IMMUTABLE AS $$
     FROM url_parts(url) AS p
 $$;
 
--- The creator's handle in a profile link, as written:
---   'https://www.youtube.com/@IronWolf/videos' -> 'IronWolf', 't.me/BaronPlays' -> 'BaronPlays'.
--- NULL when the link holds no handle (a YouTube channel id, a post, a personal
--- site): the handle becomes the nickname that duplicates are searched by.
+-- The creator's handle in a link, as written:
+--   'https://www.youtube.com/@IronWolf/videos' -> 'IronWolf',
+--   'x.com/RavenRO/status/1' -> 'RavenRO', 't.me/s/BaronPlays' -> 'BaronPlays'.
+-- On t.me, instagram.com, x.com and twitch.tv it is the account that the key of
+-- normalize_channel_url() names, so the two always agree: a link without a key
+-- has no handle there. NULL also when the link holds no handle (a YouTube
+-- channel id, a post, a personal site). The handle becomes the nickname that
+-- duplicates are searched by.
 CREATE OR REPLACE FUNCTION handle_from_url(url text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
-    SELECT (regexp_match(p.path, CASE
-        WHEN p.host = 'youtube.com' THEN '^(?:@|(?:c|user)/)([^/]+)'
-        WHEN p.host = 'tiktok.com' THEN '^@([^/]+)'
-        WHEN p.host = 'twitch.tv' THEN '^(?!videos(?:/|$))([^/]+)'
-        WHEN p.host IN ('instagram.com', 't.me', 'x.com') THEN '^@?([^/]+)$'
-    END, 'i'))[1]
+    SELECT CASE
+        WHEN p.host IN ('t.me', 'instagram.com', 'x.com', 'twitch.tv') THEN (
+            -- the segment that the key names, as the link writes it
+            SELECT s.segment
+            FROM unnest(string_to_array(p.path, '/')) WITH ORDINALITY AS s(segment, n)
+            WHERE lower(s.segment) = split_part(normalize_channel_url(url), '/', 2)
+            ORDER BY s.n
+            LIMIT 1)
+        ELSE (regexp_match(p.path, CASE
+            WHEN p.host = 'youtube.com' THEN '^(?:@|(?:c|user)/)([^/]+)'
+            WHEN p.host = 'tiktok.com' THEN '^@([^/]+)'
+        END, 'i'))[1]
+    END
     FROM url_parts(url) AS p
 $$;
 

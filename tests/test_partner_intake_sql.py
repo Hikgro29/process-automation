@@ -194,6 +194,10 @@ PLATFORMS = {
     "instagram.com/raven.ro": "instagram",
     "https://telegram.me/BaronPlays": "telegram",
     "https://x.com/ravenro": "other",
+    # short links to one video or clip still say which platform it is
+    "vm.tiktok.com/ZM123": "tiktok",
+    "https://vt.tiktok.com/ZS123/": "tiktok",
+    "clips.twitch.tv/SomeClip": "twitch",
     "@ironwolf": None,
 }
 
@@ -204,6 +208,48 @@ def test_platform_comes_from_the_link(conn):
     }
     assert platforms == PLATFORMS
     assert one(conn, "SELECT platform_from_url(NULL)") is None
+
+
+# The handle in a link, as written: it becomes the nickname when nobody gives one.
+HANDLES = {
+    "https://www.youtube.com/@IronWolf/videos": "IronWolf",
+    "youtube.com/channel/UCAbC123": None,  # a channel id is no handle
+    "tiktok.com/@Knight_MD/video/123": "Knight_MD",
+    "https://twitch.tv/GearQueen#about": "GearQueen",
+    "twitch.tv/directory/game/X": None,
+    "x.com/RavenRO/status/1": "RavenRO",
+    "x.com/home": None,
+    "t.me/s/BaronPlays": "BaronPlays",
+    "t.me/BaronPlays/123": "BaronPlays",
+    "t.me/c/1234567890/42": None,
+    "instagram.com/IronWolf/reels": "IronWolf",
+    "instagram.com/stories/IronWolf/123": "IronWolf",
+    "instagram.com/p/C0d3x": None,
+    "youtu.be/dQw4w9WgXcQ": None,
+}
+
+
+def test_the_handle_is_read_from_the_link_as_written(conn):
+    handles = {url: one(conn, "SELECT handle_from_url(%s)", url) for url in HANDLES}
+    assert handles == HANDLES
+
+
+def test_on_account_sites_the_handle_names_the_account_of_the_key(conn):
+    # t.me, instagram.com, x.com and twitch.tv: a link without a key has no
+    # handle, and a key's account is the handle in lower case.
+    links = [*CHANNEL_KEYS, *VIDEO_LINKS, *SITE_PATHS, *HANDLES]
+    query = (
+        "SELECT p.host, handle_from_url(%s), normalize_channel_url(%s) "
+        "FROM url_parts(%s) AS p"
+    )
+    checked = 0
+    for url in links:
+        host, handle, key = conn.execute(query, (url, url, url)).fetchone()
+        if host in ("t.me", "instagram.com", "x.com", "twitch.tv"):
+            account = key.split("/", 1)[1] if key else None
+            assert (handle.lower() if handle else None) == account, url
+            checked += 1
+    assert checked >= 40
 
 
 def test_nicknames_and_contacts_are_normalised(conn):
