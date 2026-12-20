@@ -11,6 +11,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from ops.n8n import WORKFLOWS_DIR
@@ -177,6 +178,9 @@ GOOD_TIMES = [
     "2026-12-20T20:30:00+02:00",
     "2026-12-20T18:30:00.123456+00:00",
     "2026-12-20T13:30:00-05:00",
+    "2028-02-29T10:00:00Z",  # a leap day
+    "2026-12-20T10:00:00+15:59",  # the widest zone offsets PostgreSQL takes
+    "2026-12-20T10:00:00-15:59",
 ]
 BAD_TIMES = [
     "2026",
@@ -185,6 +189,9 @@ BAD_TIMES = [
     "2026-12-20T18:30:00",  # no zone: whose 18:30?
     "2026-12-20 18:30:00Z",
     "2026-13-01T10:00:00Z",  # the right shape, but no such month
+    "2026-02-30T10:00:00Z",  # no such day: Date.parse would make it March 2
+    "0000-01-01T00:00:00Z",  # no year 0
+    "2026-12-20T10:00:00-23:59",  # a zone offset beyond ±15:59
     "next Friday",
     "",
     1797791400,
@@ -208,6 +215,34 @@ def test_postgresql_takes_the_good_times_as_the_same_moments(conn):
     for received_at in GOOD_TIMES:
         moment = conn.execute("SELECT %s::timestamptz", (received_at,)).fetchone()[0]
         assert moment == datetime.fromisoformat(received_at), received_at
+
+
+# Times of the right shape that may not exist; PostgreSQL decides.
+EDGE_TIMES = [
+    "2026-02-29T10:00:00Z",
+    "2028-02-29T10:00:00Z",
+    "2026-04-31T10:00:00Z",
+    "0000-01-01T00:00:00Z",
+    "0001-01-01T00:00:00Z",
+    "9999-12-31T23:59:59Z",
+    "2026-12-20T24:00:00Z",
+    "2026-12-20T10:00:00+15:59",
+    "2026-12-20T10:00:00+16:00",
+    "2026-12-20T10:00:00-23:59",
+    "2026-12-20T10:00:00+05:75",
+]
+
+
+def test_the_check_lets_through_exactly_the_times_postgresql_takes(conn):
+    # So a time that passes the check is saved, and any other gets 400, not 500.
+    for received_at in EDGE_TIMES:
+        try:
+            with conn.transaction():
+                conn.execute("SELECT %s::timestamptz", (received_at,))
+            taken = True
+        except psycopg.errors.DataError:
+            taken = False
+        assert (errors(received_at=received_at) == []) == taken, received_at
 
 
 def test_what_the_simulator_and_the_demos_send_passes():
@@ -410,13 +445,14 @@ def failure_alert(
         ("scored", False, "hot", "Route"),
         ("scored", True, "hot", "Upsert row"),
         ("routed", False, "hot", "Upsert row"),
-        # After the sheet row comes the message, which is what usually fails
-        # (make demo-partner-outage): it depends on the partner's path.
+        # After the sheet row, the step most likely to fail on the partner's
+        # path: the message of a hot partner (make demo-partner-outage) or of a
+        # repeat; on the way to the digest, the Google Sheets lookup.
         ("sheet_upserted", False, "hot", "Telegram hot"),
         ("sheet_upserted", True, "hot", "Telegram repeat"),
         ("sheet_upserted", True, "cold", "Telegram repeat"),
-        ("sheet_upserted", False, "warm", "Queued for digest"),
-        ("sheet_upserted", False, "cold", "Queued for digest"),
+        ("sheet_upserted", False, "warm", "Find row"),
+        ("sheet_upserted", False, "cold", "Find row"),
         ("notified_hot", False, "hot", "Finish"),
         ("queued_for_digest", False, "warm", "Finish"),
     ],

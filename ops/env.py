@@ -49,11 +49,13 @@ def replace_text(path: Path, text: str) -> None:
 
     The text goes into a temporary file in the same folder, which then takes the
     file's place with os.replace. The file keeps its permissions; a new file is
-    for its owner only, as fits a file of secrets.
+    for its owner only, as fits a file of secrets. The temporary name ends in
+    .env, like ".env.k3j9x2ab.env": should a killed process leave it behind,
+    .gitignore keeps it out of git like .env itself.
     """
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     handle, temporary = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        dir=path.parent, prefix=f"{path.name}.", suffix=".env"
     )
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:

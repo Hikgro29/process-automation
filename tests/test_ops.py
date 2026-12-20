@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import urllib.error
@@ -11,7 +12,7 @@ import uuid
 import pytest
 
 from ops import n8n, tunnel
-from ops.env import read_env, set_env_value
+from ops.env import ROOT, read_env, set_env_value
 from ops.n8n import (
     WORKFLOW_FILES,
     WORKFLOWS_DIR,
@@ -96,6 +97,33 @@ def test_set_env_value_replaces_the_file_in_one_step(tmp_path, monkeypatch):
         set_env_value(env, "N8N_WEBHOOK_URL", "https://new-c-d.trycloudflare.com/")
     assert env.read_text() == before
     assert [path.name for path in tmp_path.iterdir()] == [".env"]  # nothing left over
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or not (ROOT / ".git").exists(),
+    reason="needs git and the repository",
+)
+def test_a_temporary_env_file_left_behind_is_ignored_by_git(tmp_path, monkeypatch):
+    # A process killed between the write and the replace leaves the temporary
+    # file next to .env, with the same secrets: git must ignore it like .env.
+    names = []
+    replace = os.replace
+
+    def remember(source, target):
+        names.append(os.path.basename(source))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", remember)
+    set_env_value(tmp_path / ".env", "POSTGRES_DB", "game")
+    [name] = names
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--quiet", "--no-index", name],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ignored.returncode == 0, f"{name} is not ignored: {ignored.stderr}"
 
 
 def test_read_env_gives_empty_strings_and_skips_comments(tmp_path):
