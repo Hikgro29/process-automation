@@ -5,7 +5,6 @@ its Postgres nodes, run as they stand in the workflow file.
 """
 
 import json
-import re
 
 import pytest
 from psycopg.rows import dict_row
@@ -168,14 +167,6 @@ def test_postgres_nodes_retry_three_times():
             assert retries == (True, 3, 2000), name
 
 
-def run_node(conn, name: str, *params) -> list[dict]:
-    """Run the query of a Postgres node: $1, $2, ... are its Query Parameters."""
-    query = re.sub(r"\$(\d+)", r"%(p\1)s", NODES[name]["parameters"]["query"])
-    cursor = conn.cursor(row_factory=dict_row)
-    cursor.execute(query, {f"p{i}": value for i, value in enumerate(params, 1)})
-    return cursor.fetchall() if cursor.description else []
-
-
 ANSWER = {
     "nickname": "IronWolf",
     "platform": "youtube",
@@ -200,8 +191,8 @@ RULES = {
 }
 
 
-def test_validate_passes_a_usable_answer_on(conn):
-    [row] = run_node(conn, "Validate", json.dumps(ANSWER), "end_turn")
+def test_validate_passes_a_usable_answer_on(run_node):
+    [row] = run_node(NODES["Validate"], json.dumps(ANSWER), "end_turn")
     assert row["ai"] == ANSWER
     assert row["reason"] is None
 
@@ -218,29 +209,33 @@ def test_validate_passes_a_usable_answer_on(conn):
         (json.dumps({key: None for key in ANSWER}), "end_turn", "no usable fields"),
     ],
 )  # fmt: skip
-def test_validate_says_why_an_answer_is_unusable(conn, answer, stop_reason, reason):
-    assert run_node(conn, "Validate", answer, stop_reason) == [
+def test_validate_says_why_an_answer_is_unusable(run_node, answer, stop_reason, reason):
+    assert run_node(NODES["Validate"], answer, stop_reason) == [
         {"ai": None, "reason": reason}
     ]
 
 
-def test_merge_takes_the_answer_and_drops_the_flag(conn):
-    [row] = run_node(conn, "Merge", json.dumps(RULES), json.dumps(ANSWER))
+def test_merge_takes_the_answer_and_drops_the_flag(run_node):
+    [row] = run_node(NODES["Merge"], json.dumps(RULES), json.dumps(ANSWER))
     assert row["f"] == {**RULES, **ANSWER, "flag": None, "contact": RULES["contact"]}
 
 
-def test_merge_without_an_answer_keeps_the_rules_and_their_flag(conn):
+def test_merge_without_an_answer_keeps_the_rules_and_their_flag(run_node):
     # SQL NULL, not the JSON text "null": the node passes null for "no answer".
-    assert run_node(conn, "Merge", json.dumps(RULES), None) == [{"f": RULES}]
+    assert run_node(NODES["Merge"], json.dumps(RULES), None) == [{"f": RULES}]
 
 
 @pytest.mark.parametrize(
-    ("action", "result", "error"),
-    [("ai_extracted", "ok", None), ("ai_failed", "error", "refusal")],
-)
-def test_log_ai_result_writes_one_journal_row(conn, action, result, error):
+    ("name", "action", "result", "error"),
+    [
+        ("Log AI result", "ai_extracted", "ok", None),
+        ("Log AI result", "ai_failed", "error", "refusal"),
+        ("Log AI alert not sent", "alert_failed", "error", "Telegram: Bad Request: chat not found"),
+    ],
+)  # fmt: skip
+def test_log_nodes_write_one_journal_row(conn, run_node, name, action, result, error):
     params = ("partners-process", "partner_inbox", "712", action, result, error)
-    assert run_node(conn, "Log AI result", *params) == []
+    assert run_node(NODES[name], *params) == []
     row = (
         conn.cursor(row_factory=dict_row)
         .execute(
@@ -256,31 +251,6 @@ def test_log_ai_result_writes_one_journal_row(conn, action, result, error):
     )
 
 
-def test_mark_ai_alerted_lets_one_alert_a_day_through(conn):
-    assert run_node(conn, "Mark AI alerted", 812) == [{"first": True}]
-    assert run_node(conn, "Mark AI alerted", 813) == [{"first": False}]
-
-
-def test_log_ai_alert_not_sent_writes_one_journal_row(conn):
-    params = (
-        "partners-process",
-        "partner_inbox",
-        "812",
-        "alert_failed",
-        "error",
-        "Telegram: Bad Request: chat not found",
-    )
-    assert run_node(conn, "Log AI alert not sent", *params) == []
-    row = (
-        conn.cursor(row_factory=dict_row)
-        .execute(
-            "SELECT workflow, entity_type, entity_id, action, result, error FROM automation_log"
-        )
-        .fetchone()
-    )
-    assert row == dict(
-        zip(
-            ("workflow", "entity_type", "entity_id", "action", "result", "error"),
-            params,
-        )
-    )
+def test_mark_ai_alerted_lets_one_alert_a_day_through(run_node):
+    assert run_node(NODES["Mark AI alerted"], 812) == [{"first": True}]
+    assert run_node(NODES["Mark AI alerted"], 813) == [{"first": False}]

@@ -1,10 +1,12 @@
 """Every test gets its own empty database on the project PostgreSQL (port 5433)."""
 
 import os
+import re
 import uuid
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 
 from simulator.db import apply_schema, connect
 
@@ -53,3 +55,19 @@ def add_partner(conn):
         return conn.execute(query, row).fetchone()[0]
 
     return add
+
+
+@pytest.fixture
+def run_node(conn):
+    """Run the query of an n8n Postgres node as it stands in its workflow file.
+
+    $1, $2, ... are the node's Query Parameters, given after the node.
+    """
+
+    def run(node: dict, *params) -> list[dict]:
+        query = re.sub(r"\$(\d+)", r"%(p\1)s", node["parameters"]["query"])
+        cursor = conn.cursor(row_factory=dict_row)
+        cursor.execute(query, {f"p{i}": value for i, value in enumerate(params, 1)})
+        return cursor.fetchall() if cursor.description else []
+
+    return run
