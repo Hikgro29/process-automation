@@ -89,6 +89,7 @@ flowchart LR
   DG[Morning digest, 10:00] --> N
   R[Results, 02:00] --> S
   DSP -->|application failed| A[Telegram: admin]
+  P -->|Claude unreachable, once a day| A
   X[Error alert: any other failed run] --> A
 ```
 
@@ -218,7 +219,17 @@ Free-text applications from Telegram, Discord and email say things like "120k su
 - **Merge both readings.** `merge_extracted()` combines Claude's fields with the rules' fields: where Claude found a value, it wins; elsewhere the rules' value stays. The flag `manual_review` drops, unless the link and the nickname are both still unknown.
 - **AI extracts, rules decide.** Claude never scores or routes. The same SQL rules score every application, whoever read it.
 - **When it fails.** A refusal, a cut-off answer (`max_tokens`), broken JSON, an answer with nothing usable, or an HTTP error after 3 tries 5 seconds apart: the application goes on with the fields the rules found and the flag `manual_review`, and the journal gets `ai_failed` with the reason. Nothing is lost. The parsed fields are saved with the inbox row, and once they are saved, a retry of the application does not call Claude again.
-- **Who notices.** Today an AI failure sends no alert, because the run itself succeeds. The failures show in `automation_log` (action `ai_failed`, with the reason) and as `manual_review` in the sheet.
+- **Who notices.** When Claude cannot be reached (the request failed after 3 tries), the first such failure in 24 hours sends the admin one alert:
+
+  ```
+  🚨 Automation alert · for admin
+  Claude could not read application #812 after 3 tries: Authorization failed - please check your credentials (HTTP 401: authentication_error: invalid x-api-key)
+  Free-text applications go on without AI and get the flag manual_review.
+  The next alert about Claude comes in 24 h at the earliest.
+  Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/318
+  ```
+
+  Later failures in the same 24 hours send nothing, so a run-out balance or a wrong key gives one message a day, not one per application. A refusal, a cut-off answer, broken JSON or an answer with nothing usable concerns one application: it already gets `manual_review` and sends no alert. The journal keeps `ai_failed` for every failure and `ai_alerted` for the alert. If Telegram does not take the alert, the journal also gets `alert_failed`, and the application goes on as usual.
 - **Without a key** everything else runs. `make n8n-setup` creates an empty "Claude API key" credential, because n8n refuses to publish a workflow whose credential is missing, and sets `ai_enabled` to `false`, so the AI step is skipped. Free-text applications then get the rules' fields and the flag `manual_review`, and they usually score lower. Take the Discord example of `make demo-partner-send` (RustyLancer, Twitch, 18,000 followers, Romania): on the rules alone it scores 25 (`cold`); with the audience language and country filled in, the same rules give 45 (`warm`).
 - **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the partner's row in the database got, field by field (platform, link, audience size, audience language and country). Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them.
 
@@ -322,7 +333,7 @@ The migration `db/migrations/0001_partners.sql` adds the module's tables. `db/fu
 | `app_settings` | the sheet id, the gid of the `Applications` tab, the team and admin chat ids, `ai_enabled` | `make n8n-setup`, from `.env` | every workflow except the two intakes |
 | `players`, `payments` | the game: which players entered a partner code and what they paid | the simulator | Results |
 
-Journal actions, in the order an application meets them: `received`, then `ai_extracted` or `ai_failed` (free text with a Claude key), `registered`, `scored`, `routed` (new partners), `sheet_upserted`, then `notified_hot`, `notified_repeat` or `queued_for_digest`, and `finished`. When an application fails, the dispatcher logs `failed`, and `alerted` the first time. The scheduled workflows log `synced`, `first_response_written`, `reminded`, `escalated`, `digest_sent` and `results_written`, plus `failed` for a message Telegram did not take. The error workflow logs `alerted` or `alert_failed`.
+Journal actions, in the order an application meets them: `received`, then `ai_extracted` or `ai_failed` (free text with a Claude key), `ai_alerted` (the daily Claude alert, see [AI](#ai)), `registered`, `scored`, `routed` (new partners), `sheet_upserted`, then `notified_hot`, `notified_repeat` or `queued_for_digest`, and `finished`. If Telegram does not take the Claude alert, Process logs `alert_failed`. When an application fails, the dispatcher logs `failed`, and `alerted` the first time. The scheduled workflows log `synced`, `first_response_written`, `reminded`, `escalated`, `digest_sent` and `results_written`, plus `failed` for a message Telegram did not take. The error workflow logs `alerted` or `alert_failed`.
 
 ### Google Sheet "Clockwork Kingdoms — Partners"
 

@@ -7,6 +7,11 @@
             "index": 0,
             "node": "Validate",
             "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Mark AI alerted",
+            "type": "main"
           }
         ]
       ]
@@ -98,6 +103,17 @@
         ]
       ]
     },
+    "Compose AI alert": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram AI alert",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Compose hot": {
       "main": [
         [
@@ -148,6 +164,17 @@
           {
             "index": 0,
             "node": "Log finished",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "First today?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Compose AI alert",
             "type": "main"
           }
         ]
@@ -236,6 +263,17 @@
           {
             "index": 0,
             "node": "Collect managers",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark AI alerted": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "First today?",
             "type": "main"
           }
         ]
@@ -419,6 +457,18 @@
           {
             "index": 0,
             "node": "Renew claims",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram AI alert": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Log AI alert not sent",
             "type": "main"
           }
         ]
@@ -1845,6 +1895,135 @@
       "position": [
         220,
         0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "b48b4d9c-6771-42e8-adf0-aff0e4f4d6e1",
+      "maxTries": 3,
+      "name": "Mark AI alerted",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Start').first().json.id] }}"
+        },
+        "query": "SELECT mark_ai_alerted($1) AS first"
+      },
+      "position": [
+        1980,
+        480
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "11a8ea86-53b1-4b53-b654-520ec9b0c27f",
+      "name": "First today?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b81c9e05-0398-4b1b-b621-d86fe8c0f327",
+              "leftValue": "={{ $json.first }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2200,
+        480
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "8ab9c272-fad7-452e-a490-6a1067933a8a",
+      "name": "Compose AI alert",
+      "parameters": {
+        "jsCode": "// The admin alert when Claude could not be reached: the request failed after\n// 3 tries. mark_ai_alerted lets it out at most once in 24 hours, so a run-out\n// balance or a wrong key gives one message a day, not one per application.\n// The link opens this run in the n8n editor.\nconst inboxId = $('Start').first().json.id;\nconst reason = $('AI failed').first().json.reason;\nconst escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst lines = [\n  '🚨 Automation alert · for admin',\n  `Claude could not read application #${inboxId} after 3 tries: ${reason}`,\n  'Free-text applications go on without AI and get the flag manual_review.',\n  'The next alert about Claude comes in 24 h at the earliest.',\n  `Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/${$execution.id}`,\n];\nreturn [{ json: { text: escapeHtml(lines.join('\\n')) } }];\n"
+      },
+      "position": [
+        2420,
+        480
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "e7680cfc-5b90-4a63-b14c-cd1f4dbb9f11",
+      "maxTries": 3,
+      "name": "Telegram AI alert",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_admin_chat_id }}",
+        "text": "={{ $json.text }}"
+      },
+      "position": [
+        2640,
+        480
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "7ddea8de-ad6f-47f5-8d9b-db45f0dfd72d"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "e60af3ce-8f89-4100-88b4-476a544bd033",
+      "maxTries": 3,
+      "name": "Log AI alert not sent",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['partners-process', 'partner_inbox', String($('Start').first().json.id), 'alert_failed', 'error', 'Telegram: ' + String($json.error || 'unknown error').replace(/bot\\d+:[\\w-]+/g, 'bot<token>')] }}"
+        },
+        "query": "-- Telegram did not take the alert after 3 tries. The failure stays in the\n-- journal, and the run goes on: the application does not fail because of it.\nINSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2860,
+        580
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",

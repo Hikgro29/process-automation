@@ -358,3 +358,79 @@ def test_ai_failed_masks_an_api_key():
 def test_ai_failed_cuts_the_reason_at_500_characters():
     # Characters, not UTF-16 units: an emoji is never cut in half.
     assert ai_failed({"error": "😀" * 600})["reason"] == "😀" * 500
+
+
+# --- The daily Claude alert -------------------------------------------------
+
+START = {"id": 812, "channel": "email"}
+
+
+def compose_ai_alert(reason: str) -> str:
+    """The text of the alert, as Telegram gets it."""
+    out = run_code(
+        "Compose AI alert",
+        items=[{"first": True}],
+        nodes={
+            "Start": START,
+            "AI failed": {"ai": None, "stop_reason": "http_error", "reason": reason},
+        },
+        execution_id="4711",
+    )
+    assert list(out) == ["text"]
+    return out["text"]
+
+
+def test_the_claude_alert_names_the_application_the_reason_and_the_run():
+    reason = (
+        "Authorization failed - please check your credentials "
+        "(HTTP 401: authentication_error: invalid x-api-key)"
+    )
+    assert compose_ai_alert(reason) == "\n".join(
+        [
+            "🚨 Automation alert · for admin",
+            f"Claude could not read application #812 after 3 tries: {reason}",
+            "Free-text applications go on without AI and get the flag manual_review.",
+            "The next alert about Claude comes in 24 h at the earliest.",
+            "Execution: http://localhost:5678/workflow/ckPartnersProcss/executions/4711",
+        ]
+    )
+
+
+def test_the_claude_alert_escapes_html():
+    # Telegram reads the message as HTML.
+    text = compose_ai_alert("Bad gateway (HTTP 502: <html>Tom & Jerry</html>)")
+    assert "(HTTP 502: &lt;html&gt;Tom &amp; Jerry&lt;/html&gt;)" in text
+
+
+def evaluate(expression: str, items=(), nodes=None):
+    """An n8n expression "={{ ... }}", evaluated as JavaScript."""
+    assert expression.startswith("={{ ") and expression.endswith(" }}"), expression
+    return run_js(f"return ({expression[4:-3]});", items=items, nodes=nodes)
+
+
+def query_parameters(name: str, items=(), nodes=None) -> list:
+    """The Query Parameters a Postgres node sends."""
+    options = NODES[name]["parameters"]["options"]
+    return evaluate(options["queryReplacement"], items=items, nodes=nodes)
+
+
+def test_mark_ai_alerted_names_the_application():
+    assert query_parameters("Mark AI alerted", nodes={"Start": START}) == [812]
+
+
+def test_log_ai_alert_not_sent_keeps_the_bot_token_out():
+    error = "Request to https://api.telegram.org/bot123456:AAH-x_y9/sendMessage failed"
+    assert query_parameters(
+        "Log AI alert not sent", items=[{"error": error}], nodes={"Start": START}
+    ) == [
+        "partners-process",
+        "partner_inbox",
+        "812",
+        "alert_failed",
+        "error",
+        "Telegram: Request to https://api.telegram.org/bot<token>/sendMessage failed",
+    ]
+    parameters = query_parameters(
+        "Log AI alert not sent", items=[{}], nodes={"Start": START}
+    )
+    assert parameters[-1] == "Telegram: unknown error"

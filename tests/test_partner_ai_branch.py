@@ -114,6 +114,46 @@ def test_the_claude_request_follows_the_api_rules():
         assert forbidden not in TEXT
 
 
+def test_only_a_request_that_failed_brings_the_daily_alert():
+    # AI failed means Claude could not be reached after 3 tries. A refusal or
+    # an unusable answer comes through Read answer: it concerns one
+    # application, which already gets manual_review.
+    assert set(next_nodes("AI failed")) == {(0, "Validate"), (0, "Mark AI alerted")}
+    assert paths("Claude: extract fields", "Mark AI alerted") == [
+        ("Claude: extract fields", "AI failed", "Mark AI alerted")
+    ]
+    assert paths("Read answer", "Mark AI alerted") == []
+    # Mark first, then send; only the first failure in 24 hours goes on.
+    assert next_nodes("Mark AI alerted") == [(0, "First today?")]
+    [condition] = NODES["First today?"]["parameters"]["conditions"]["conditions"]
+    assert (condition["leftValue"], condition["operator"]) == (
+        "={{ $json.first }}",
+        {"operation": "true", "singleValue": True, "type": "boolean"},
+    )
+    assert next_nodes("First today?") == [(0, "Compose AI alert")]
+    assert next_nodes("Compose AI alert") == [(0, "Telegram AI alert")]
+    # An alert Telegram did not take is logged, and the run goes on.
+    assert next_nodes("Telegram AI alert") == [(1, "Log AI alert not sent")]
+    assert next_nodes("Log AI alert not sent") == []
+
+
+def test_the_claude_alert_goes_to_the_admin_like_the_error_alert():
+    error_alert = json.loads(
+        (WORKFLOWS_DIR / "system-error-alert.json").read_text(encoding="utf-8")
+    )
+    [admin] = [
+        node for node in error_alert["nodes"] if node["name"] == "Telegram admin"
+    ]
+    node = NODES["Telegram AI alert"]
+    assert node["parameters"] == admin["parameters"]
+    assert node["parameters"]["chatId"] == (
+        "={{ $('Settings').first().json.s.telegram_admin_chat_id }}"
+    )
+    assert node["credentials"] == NODES["Telegram hot"]["credentials"]
+    settings = ("retryOnFail", "maxTries", "waitBetweenTries", "onError")
+    assert [node[key] for key in settings] == [True, 3, 2000, "continueErrorOutput"]
+
+
 def test_postgres_nodes_retry_three_times():
     for name, node in NODES.items():
         if node["type"] == "n8n-nodes-base.postgres":
@@ -194,6 +234,36 @@ def test_merge_without_an_answer_keeps_the_rules_and_their_flag(conn):
 def test_log_ai_result_writes_one_journal_row(conn, action, result, error):
     params = ("partners-process", "partner_inbox", "712", action, result, error)
     assert run_node(conn, "Log AI result", *params) == []
+    row = (
+        conn.cursor(row_factory=dict_row)
+        .execute(
+            "SELECT workflow, entity_type, entity_id, action, result, error FROM automation_log"
+        )
+        .fetchone()
+    )
+    assert row == dict(
+        zip(
+            ("workflow", "entity_type", "entity_id", "action", "result", "error"),
+            params,
+        )
+    )
+
+
+def test_mark_ai_alerted_lets_one_alert_a_day_through(conn):
+    assert run_node(conn, "Mark AI alerted", 812) == [{"first": True}]
+    assert run_node(conn, "Mark AI alerted", 813) == [{"first": False}]
+
+
+def test_log_ai_alert_not_sent_writes_one_journal_row(conn):
+    params = (
+        "partners-process",
+        "partner_inbox",
+        "812",
+        "alert_failed",
+        "error",
+        "Telegram: Bad Request: chat not found",
+    )
+    assert run_node(conn, "Log AI alert not sent", *params) == []
     row = (
         conn.cursor(row_factory=dict_row)
         .execute(
