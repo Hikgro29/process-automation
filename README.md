@@ -40,14 +40,11 @@ outside accounts ([how to set them up](docs/partners.md#before-the-first-run)):
 1. `cp .env.example .env`, then fill it in. `N8N_ENCRYPTION_KEY`, `N8N_DB_PASSWORD`
    and `PARTNER_INTAKE_TOKEN` need long random strings, for example from
    `openssl rand -hex 32`. Set `N8N_ENCRYPTION_KEY` before the first `make up`:
-   n8n encrypts its credentials with it. The Google, Telegram and Claude values are
-   needed from step 8 on.
+   n8n encrypts its credentials with it. The Google, Telegram and Claude values come
+   later: steps 7 and 8 say where to get them, and `make n8n-setup` (step 10) reads
+   them.
 2. `make up` starts PostgreSQL (port 5433) and n8n (http://localhost:5678), both
    reachable from this computer only.
-   - `make tunnel` is only for the Telegram bot and needs step 3 first. It opens the
-     webhook addresses (`/webhook/...`) to the internet through a temporary
-     Cloudflare tunnel, writes the new address into `.env` and restarts n8n.
-     Everything else stays closed. `make down` stops it all.
 3. `make venv` creates the Python environment.
 4. `make migrate` brings the database up to date: the tables, the SQL functions and
    the database role n8n works under.
@@ -55,14 +52,31 @@ outside accounts ([how to set them up](docs/partners.md#before-the-first-run)):
    Running it again rebuilds only the game history: partner data and automation logs are kept.
 6. `make partners-history` adds 90 days of creator applications, processed by the
    same SQL functions as live ones. It runs only while there are no partners yet.
-7. `make partners-csv` writes `build/partners/applications.csv`. Load it and the two
-   templates from `sheets/partners/` into the spreadsheet
+7. `make partners-csv` writes `build/partners/applications.csv`. Create the
+   spreadsheet, load that file and the two templates from `sheets/partners/` into it,
+   save the Google service account key in `secrets/`, and put the spreadsheet's id
+   into `.env` ([steps](docs/partners.md#before-the-first-run)).
+8. Telegram: put the bot's token into `.env`, add the bot to the team group and run
+   `make telegram-chat-id`. It lists the chats that wrote to the bot; put the group's
+   id into `.env`. Do this before the first deploy: Telegram hands the chats out this
+   way only while the bot has no webhook
    ([steps](docs/partners.md#before-the-first-run)).
-8. `make n8n-setup` writes the settings and credentials from `.env` into the database
-   and n8n; run it again after you change those values. `make n8n-deploy` loads the
-   workflows from `workflows/` into n8n and publishes them.
-9. Run the demos, for example `make demo-partner-multichannel`
-   ([what each one shows](docs/partners.md#run-the-demos)).
+9. `make tunnel`, only if you want the Telegram bot to receive messages. Telegram
+   delivers messages only to a public HTTPS address, and the tunnel gives n8n one.
+   It is a temporary Cloudflare quick tunnel: no Cloudflare account is needed. The
+   command needs steps 2 and 3 done first. It writes the new address into `.env` and
+   restarts n8n. Only the webhook addresses (`/webhook/...`) are opened to the
+   internet; everything else stays closed. Run it before `make n8n-deploy`, so that
+   the bot's webhook is registered at the public address. `make down` stops
+   everything, the tunnel included.
+10. `make n8n-setup` writes the settings and credentials from `.env` into the
+    database and n8n; run it again after you change those values. Check its
+    `Credentials:` line: it must name all five (Game database, Partner intake token,
+    Studio bot, Google service account, Claude API key). Without the Google key file
+    the Google credential is skipped silently. Then `make n8n-deploy` loads the
+    workflows from `workflows/` into n8n and publishes them.
+11. Run the demos, for example `make demo-partner-multichannel`
+    ([what each one shows](docs/partners.md#run-the-demos)).
 
 More commands:
 

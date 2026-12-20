@@ -8,7 +8,9 @@ Creators (bloggers and streamers) ask the studio for partnerships: a sponsored v
 
 It runs on **n8n** (8 workflows), **PostgreSQL** (every rule is an SQL function covered by tests), **Google Sheets** (the CRM the team works in), **Telegram** (the studio bot and the team's notifications) and the **Claude API** (reading free-text applications).
 
-**Contents:** [Problem](#problem) · [How it works](#how-it-works) · [Deduplication](#deduplication) · [Scoring and routing](#scoring-and-routing) · [Deadlines](#deadlines) · [AI](#ai) · [Failures](#failures) · [Data](#data) · [Run the demos](#run-the-demos) · [Screenshots](#screenshots)
+The design rule: the database computes, n8n connects. Deduplication, scoring, routing and deadlines are SQL functions in one file, covered by pytest tests. n8n calls them and moves data between the sheet, Telegram and Claude; its own steps only choose a branch, shape a request or format a message. So the logic lives in one place, it is tested instead of clicked through, and the workflows stay plain JSON that is easy to review in git.
+
+**Contents:** [Problem](#problem) · [How it works](#how-it-works) · [Deduplication](#deduplication) · [Scoring and routing](#scoring-and-routing) · [Deadlines](#deadlines) · [AI](#ai) · [Failures](#failures) · [Workflows as code](#workflows-as-code) · [Security](#security) · [Data](#data) · [Run the demos](#run-the-demos) · [Screenshots](#screenshots)
 
 ## Problem
 
@@ -21,7 +23,7 @@ It runs on **n8n** (8 workflows), **PostgreSQL** (every rule is an SQL function 
 |---|---|
 | Four places, lost applications | Every channel feeds one inbox table. An application is saved first and processed second. A failed step is retried, and the admin gets an alert. |
 | One creator, three messages | The messages of one creator merge into one CRM row: by channel link, then nickname, then contact. |
-| Time spent on poor fits | Rules from a sheet score every creator. Hot ones reach their manager at once; the rest come in a morning digest. Deadlines are checked every hour. |
+| Time spent on poor fits | Rules from a sheet score every creator. A new hot creator reaches their manager at once; warm and cold ones come in a morning digest. Deadlines are checked every hour. |
 | Results nobody counts | Every night the CRM row gets the number of players who used the partner's code and what they paid. |
 
 ## How it works
@@ -48,7 +50,7 @@ SteamWarden is a YouTube creator with 120,000 subscribers, a Russian-speaking au
    Open row: https://docs.google.com/spreadsheets/d/<sheet id>/edit#gid=0&range=A614
    ```
 
-Each step adds a line to the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls.
+Each step adds a line to the journal, the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls.
 
 Then SteamWarden writes again: through Discord, then by email. His Discord message links to `https://www.youtube.com/@SteamWarden/featured`, which gives the same key, so both messages join the same row: `Applications` becomes 3 and `Channels` becomes `form, discord, email`. Irina gets two short notes instead of two new leads:
 
@@ -58,7 +60,7 @@ Applications: 2 · channels: form, discord
 Open row: https://docs.google.com/spreadsheets/d/<sheet id>/edit#gid=0&range=A614
 ```
 
-This is the demo `make demo-partner-multichannel`.
+This is the demo `make demo-partner-multichannel`. It always plays SteamWarden. If he is already in the CRM, the next run uses SteamWarden2, then SteamWarden3, so that every run makes a new partner.
 
 From here the clock runs. If the status is still `new` 4 hours after the application, Irina gets a reminder. If it is still `new` a day after the reminder, the head of partnerships hears about it. When Irina sets the status to `in progress` in the sheet, the next hourly run copies it into the database. When they agree, she types a partner code into the row, and every night the row shows how many players came with that code and what they paid.
 
@@ -77,9 +79,12 @@ flowchart LR
   I --> DSP[Dispatch] --> P[Process application]
   P -->|free text| AI[Claude: extract fields]
   P --> SQL[(SQL: dedup, score, route)]
+  RU[Sheet tabs: Scoring rules, Managers] -->|rules, managers| P
   P --> S[Google Sheet: Applications]
   P --> N[Telegram: team group]
   S -->|status edits| C[Deadlines, hourly]
+  C -->|First response| S
+  C -->|In work| RU
   C --> N
   DG[Morning digest, 10:00] --> N
   R[Results, 02:00] --> S
@@ -104,22 +109,6 @@ Times are studio time (Europe/Chisinau). Deadlines, digest and results also have
 
 The studio bot takes applications in private chats only. It thanks the sender in their language (Russian, Romanian or English), answers `/start` with a short welcome and asks for text when a message has none. It ignores messages in groups, the team's own group included.
 
-### Workflows as code
-
-- The JSON files in `workflows/` are the source of truth. `make n8n-deploy` imports them into n8n and publishes each workflow after the ones it calls and after the error workflow it names: n8n refuses to publish a workflow whose sub-workflow is not published yet.
-- Every workflow has a fixed 16-character id (`ckPartnersProcss` and so on), so a file and its workflow in n8n always match, and workflows call each other by id.
-- `make n8n-export` writes changes made in the editor back into `workflows/`, in a stable form: sorted keys, no fields that n8n rewrites on every save (version ids, timestamps), no pinned test data. `git diff` then shows only real changes.
-- The files hold no ids and no secrets. The sheet id, the chat ids and the AI switch live in the `app_settings` table, which `make n8n-setup` fills from `.env`. Keys and tokens live in n8n's credential store.
-
-### Security
-
-- PostgreSQL and n8n are reachable from this computer only: Docker publishes their ports on `127.0.0.1`.
-- The Telegram bot needs a public HTTPS address, so `make tunnel` starts a Cloudflare quick tunnel and a Caddy proxy in front of n8n. The proxy lets through production webhooks only: the raw request path must start with `/webhook/`. A path like `/signin/..%2fwebhook/x`, which a check of the cleaned-up path would read as `/webhook/x`, gets 404. The n8n editor, its REST API and test webhooks stay on this computer.
-- The intake webhook wants the `X-Intake-Token` header and answers 403 without it.
-- Telegram sends a secret token with every update, and n8n checks it. n8n 3.6.8 builds that token from the workflow id and the trigger node's id, and both are public in git. So `make n8n-deploy` gives the trigger node a secret id derived from `N8N_ENCRYPTION_KEY`, and `make n8n-export` maps it back to the public id. A forged update made with the public ids gets 403, and git never holds the secret.
-- n8n works in the database as the role `n8n_app`: it reads everything and writes only `partner_inbox`, `partners` and `automation_log`.
-- Text from creators never becomes a sheet formula. n8n writes cells as if a person typed them, so numbers and dates stay numbers and dates, and text that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, which Sheets hides.
-
 ## Deduplication
 
 A creator is one row, however many times and through however many channels they write. `register_application()` looks for an existing partner in this order and takes the first match:
@@ -135,7 +124,7 @@ A creator is one row, however many times and through however many channels they 
    | `https://twitter.com/RavenRO/` | `x.com/ravenro` |
    | `https://www.youtube.com/watch?v=dQw4w9WgXcQ` | no key: a video, not a channel |
 
-   A link that names no channel (a video, a recording, a bare `tiktok.com`) gets no key at all: a wrong key would merge two different creators.
+   A link that names no channel (a YouTube watch link, a Twitch recording, a bare `tiktok.com`) gets no key: a wrong key would merge two different creators. Short video links such as `youtu.be/…`, TikTok video paths and Instagram posts are not covered yet: today they get a key of their own. The link then matches only the same video, and the search goes on with the nickname and the contact.
 2. **The nickname on the same platform.** `@Iron Wolf` and `ironwolf` are the same nickname. This works on known platforms only: two creators called "Wolf" on unknown sites stay apart.
 3. **The contact.** An email in any case (`Iron.Wolf@Example.com` is `iron.wolf@example.com`), a Discord user, or a Telegram sender. A Telegram sender is their `@username`, or `tg:<chat number>` when they have none. A display name is free text that anyone can copy, so it is never a key.
 
@@ -161,7 +150,7 @@ A repeat adds the new channel and the original text to the row and fills in fiel
 - Rows with the field `category` are thresholds: 60 or more is `hot`, 30 or more is `warm`, anything lower is `cold`.
 - A rule is skipped when the creator's field is empty. An unknown audience size takes no points away; the partner gets the flag `clarify` instead, so the manager knows to ask.
 - The `Score breakdown` column shows the reasons, for example `Big audience +30; Game language +20; Video platform +10`.
-- **The team changes the rules in the sheet, not in n8n:** other points, a new threshold, a new market. The tab is read for every application, so the next one is scored by the new rows. Fields: `audience_size`, `audience_language`, `audience_country`, `platform`, `offer`. Operators: `>=`, `<`, `between`, `=`, `in`, `not_in`, `contains`.
+- **The team changes the rules in the sheet, not in n8n:** other points, a new threshold, a new market. The tab is read for every application, so the next one is scored by the new rows. Fields: `audience_size`, `audience_language`, `audience_country`, `platform`, `offer`. Operators: `>=`, `<`, `between`, `=`, `in`, `not_in`, `contains`. The operators `>=`, `<` and `between` work only with `audience_size`; on any other field they raise an error.
 - A broken row (an unknown field or operator, a word where a number should be) stops scoring with an error that names the row, instead of being skipped quietly. The admin gets an alert, and the application is retried after the fix.
 
 ### Routing
@@ -224,12 +213,14 @@ Free-text applications from Telegram, Discord and email say things like "120k su
 
 - **What Claude extracts.** Eight fields: nickname, platform, channel link, contact, audience size, audience language, audience country (a two-letter code) and the offer (a short English summary). Form applications skip this step: their fields are already structured.
 - **How.** "Partners · Process application" calls the Messages API from an HTTP Request node: model `claude-opus-5-5`, effort `low`. The application goes into the user message inside `<application>` tags, and the system prompt says it is data, not instructions.
-- **Why a strict schema.** The request sets `output_config.format` to a JSON schema. Every field is required and may be `null`, and the platform and the audience language have fixed lists of values. So the answer is always one JSON object with exactly these fields, and n8n reads it field by field instead of parsing prose. A schema guarantees the shape, not the truth, so SQL checks the values again: `validate_ai_fields()` cleans them with the same rules as a form (types, the platform list, links, country codes). Then `merge_extracted()` combines both readings: where Claude found a value, it wins; elsewhere the rules' value stays. The flag `manual_review` drops, unless the link and the nickname are both still unknown.
+- **Why a strict schema.** The request sets `output_config.format` to a JSON schema. Every field is required and may be `null`, and the platform and the audience language have fixed lists of values. So the answer is always one JSON object with exactly these fields, and n8n reads it field by field instead of parsing prose.
+- **Check the values.** A schema guarantees the shape, not the truth. So SQL checks the values again: `validate_ai_fields()` cleans them with the same rules as a form (types, the platform list, links, country codes).
+- **Merge both readings.** `merge_extracted()` combines Claude's fields with the rules' fields: where Claude found a value, it wins; elsewhere the rules' value stays. The flag `manual_review` drops, unless the link and the nickname are both still unknown.
 - **AI extracts, rules decide.** Claude never scores or routes. The same SQL rules score every application, whoever read it.
 - **When it fails.** A refusal, a cut-off answer (`max_tokens`), broken JSON, an answer with nothing usable, or an HTTP error after 3 tries 5 seconds apart: the application goes on with the fields the rules found and the flag `manual_review`, and the journal gets `ai_failed` with the reason. Nothing is lost. The parsed fields are saved with the inbox row, and once they are saved, a retry of the application does not call Claude again.
 - **Who notices.** Today an AI failure sends no alert, because the run itself succeeds. The failures show in `automation_log` (action `ai_failed`, with the reason) and as `manual_review` in the sheet.
 - **Without a key** everything else runs. `make n8n-setup` creates an empty "Claude API key" credential, because n8n refuses to publish a workflow whose credential is missing, and sets `ai_enabled` to `false`, so the AI step is skipped. Free-text applications then get the rules' fields and the flag `manual_review`, and they usually score lower. Take the Discord example of `make demo-partner-send` (RustyLancer, Twitch, 18,000 followers, Romania): on the rules alone it scores 25 (`cold`); with the audience language and country filled in, the same rules give 45 (`warm`).
-- **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the CRM got, field by field. Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them.
+- **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the partner's row in the database got, field by field (platform, link, audience size, audience language and country). Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them.
 
 ## Failures
 
@@ -298,7 +289,24 @@ partner-outage: PASS (5 checks)
 - **Messages to the bot sent while the tunnel is down are lost.** The quick tunnel gets a new address every time it starts. When n8n registers the bot's webhook at the new address, it asks Telegram to drop the updates that are still waiting. Applications that already reached the inbox are never lost. A production setup uses a fixed address, such as a named Cloudflare tunnel on its own domain or a fixed ngrok domain: the webhook then stays the same, and Telegram delivers the waiting messages (it keeps them for up to 24 hours).
 - **Runs started by hand do not alert.** On n8n 3.6.8, a run started in the editor or with `n8n execute` (as `make demo-partner-digest` does) never starts the error workflow; the error shows in the editor or the terminal instead. A failed command-line run prints `Calling Error Workflow ... Driver has already been released`: the command ends before the alert can run.
 - **No alert while the database is down.** The alert workflows read the admin's chat id from `app_settings`. If PostgreSQL itself is down, no alert goes out; the failed runs stay visible in n8n's list of runs. A production setup would add an outside uptime check.
-- **After 10 failed attempts** an application stays `failed` and is not retried any more. A person fixes the cause and puts it back in the queue, for example in `make psql`: `UPDATE partner_inbox SET status = 'new' WHERE id = <id>;`.
+- **After 10 failed attempts** an application stays `failed` and is not retried any more. A person fixes the cause and puts it back in the queue, for example in `make psql`: `UPDATE partner_inbox SET status = 'new', attempts = 0, alerted_at = NULL WHERE id = <id>;`. The two resets matter: with the old count the next failure would not be retried, and with the old `alerted_at` it would send no alert.
+- **A hot alert goes out only for a new partner.** If a known partner turns hot on a repeat application, the manager gets the "wrote again" note, not the hot alert, and the partner is not in the morning digest (it lists warm and cold only). The 4-hour rule of [Deadlines](#deadlines) then applies, counted from the first application: the reminder goes out at the first hourly run after that time, if the status is still `new` and no reminder went out before.
+
+## Workflows as code
+
+- The JSON files in `workflows/` are the source of truth. `make n8n-deploy` imports them into n8n and publishes each workflow after the ones it calls and after the error workflow it names: n8n refuses to publish a workflow whose sub-workflow is not published yet.
+- Every workflow has a fixed 16-character id (`ckPartnersProcss` and so on), so a file and its workflow in n8n always match, and workflows call each other by id.
+- `make n8n-export` writes changes made in the editor back into `workflows/`, in a stable form: sorted keys, no fields that n8n rewrites on every save (version ids, timestamps), no pinned test data. `git diff` then shows only real changes.
+- The files hold no sheet id, chat ids or secrets. The sheet id, the chat ids and the AI switch live in the `app_settings` table, which `make n8n-setup` fills from `.env`. Keys and tokens live in n8n's credential store.
+
+## Security
+
+- PostgreSQL and n8n are reachable from this computer only: Docker publishes their ports on `127.0.0.1`.
+- The Telegram bot needs a public HTTPS address, so `make tunnel` starts a Cloudflare quick tunnel and a Caddy proxy in front of n8n. The proxy lets through production webhooks only: the raw request path must start with `/webhook/`. A path like `/signin/..%2fwebhook/x`, which a check of the cleaned-up path would read as `/webhook/x`, gets 404. The n8n editor, its REST API and test webhooks stay on this computer.
+- The intake webhook wants the `X-Intake-Token` header and answers 403 without it.
+- Telegram sends a secret token with every update, and n8n checks it. n8n 3.6.8 builds that token from the workflow id and the trigger node's id, and both are public in git. So `make n8n-deploy` gives the trigger node a secret id derived from `N8N_ENCRYPTION_KEY`, and `make n8n-export` maps it back to the public id. A forged update made with the public ids gets 403, and git never holds the secret.
+- n8n works in the database as the role `n8n_app`: it reads everything and writes only `partner_inbox`, `partners` and `automation_log`.
+- Text from creators never becomes a sheet formula. n8n writes cells as if a person typed them, so numbers and dates stay numbers and dates, and text that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, which Sheets hides.
 
 ## Data
 
@@ -349,19 +357,35 @@ Follow [Run it locally](../README.md#run-it-locally) and set up three outside th
    - Create a bot with @BotFather and put its token into `.env` as `TELEGRAM_BOT_TOKEN`.
    - Open the bot in Telegram and press Start. Create a Telegram group for the team and add the bot to it. Creators write to the bot in private chats; the group gets the team's notifications and the admin's alerts.
    - Run `make telegram-chat-id` before the first `make n8n-deploy`. It lists the chats that wrote to the bot in the last 24 hours (Telegram hands them out this way only while the bot has no webhook). Put the group's id, a negative number, into `TELEGRAM_TEAM_CHAT_ID` and `TELEGRAM_ADMIN_CHAT_ID`; the admin's alerts may also go to another chat.
+   - For the bot to receive messages, `make tunnel` must run before `make n8n-deploy` ([why](../README.md#run-it-locally)). The demos do not need it.
 2. **A Google service account and the spreadsheet.**
-   - In Google Cloud, create a project, enable the Google Sheets API, create a service account and a JSON key for it. Save the key as `secrets/google-service-account.json`; the `secrets/` folder is not in git.
+   - In Google Cloud, create a project, enable the Google Sheets API, create a service account and a JSON key for it. Run `mkdir secrets` and save the key as `secrets/google-service-account.json`; the `secrets/` folder is not in git.
    - Create a spreadsheet named "Clockwork Kingdoms — Partners" with three tabs: `Applications`, `Managers` and `Scoring rules`.
    - Load a CSV file into each tab with File → Import → Upload and "Replace current sheet": `sheets/partners/managers.csv` into `Managers`, `sheets/partners/scoring_rules.csv` into `Scoring rules`, and `build/partners/applications.csv` (made by `make partners-csv`) into `Applications`.
    - Share the spreadsheet with the service account's email as an Editor.
    - Put the spreadsheet's id (the part of its address between `/d/` and `/edit`) into `PARTNERS_SHEET_ID`, and the gid of the `Applications` tab (the number after `gid=`) into `PARTNERS_APPLICATIONS_GID`.
 3. **Optional: a Claude API key** from the Claude Console, in `ANTHROPIC_API_KEY`.
 
-Then run `make n8n-setup` and `make n8n-deploy`. To see the workflows and every run, open http://localhost:5678 and create the owner account (any email: n8n sends none).
+Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created. Check that the line names all five:
+
+```
+Credentials: Game database (n8n_app), Partner intake token, Studio bot, Google service account, Claude API key.
+```
+
+"Studio bot" is missing when `TELEGRAM_BOT_TOKEN` is empty. "Google service account" is missing when the key file is not where `GOOGLE_SERVICE_ACCOUNT_FILE` points, and `make n8n-setup` does not warn about it. "Claude API key" is always there: without a key it is created empty.
+
+To see the workflows and every run, open http://localhost:5678 and create the owner account (any email: n8n sends none). The first hourly Deadlines run after the deploy may send reminders and escalations to the team group for the partners of the seeded history that are still `new`.
 
 ### The demos
 
-The demos send applications to the intake webhook at `http://localhost:5678/webhook/partner-intake`, so no tunnel is needed; `make demo-partner-digest` runs the digest instead. Each checking demo waits for the result, prints `PASS` or `FAIL` for each check and exits with 0 or 1. The demos write to the real CRM and send real messages to the team group, and all but `partner-send` make up new creators every time. Partners that stay `new` later get reminders from the hourly run, like any others.
+The demos send applications to the intake webhook at `http://localhost:5678/webhook/partner-intake`, so no tunnel is needed; `make demo-partner-digest` runs the digest instead. Each checking demo waits for the result, prints `PASS` or `FAIL` for each check and exits with 0 or 1. The demos write to the real CRM and send real messages to the team group. Which creators they use:
+
+- `partner-stream`, `partner-outage` and `partner-ai-check` make up new creators on every run.
+- `partner-multichannel` always plays SteamWarden. If he is already in the CRM, it takes SteamWarden2, then SteamWarden3, and so on, so that every run makes a new partner.
+- `partner-send` sends one of three fixed examples, one for each channel. Run again with a new message id, it is a repeat application of the same creator.
+- `partner-digest` creates no one: it sends the digest of what already waits.
+
+Partners that stay `new` later get reminders from the hourly run, like any others.
 
 | Command | What it shows | What to expect |
 |---|---|---|
@@ -380,15 +404,13 @@ To run a scheduled workflow now: `docker compose exec -T -e N8N_RUNNERS_BROKER_P
 
 ## Screenshots
 
-Planned images, added after the live check of this stage:
-
-- [Partners · Intake (webhook)](img/partners-partners-intake-webhook.png)
-- [Partners · Intake (Telegram)](img/partners-partners-intake-telegram.png)
-- [Partners · Dispatch](img/partners-partners-dispatch.png)
-- [Partners · Process application](img/partners-partners-process.png)
-- [Partners · Deadlines](img/partners-partners-control.png)
-- [Partners · Morning digest](img/partners-partners-digest.png)
-- [Partners · Results](img/partners-partners-results.png)
-- [System · Error alert](img/partners-system-error-alert.png)
+- [Partners · Intake (webhook)](img/partners-intake-webhook.png)
+- [Partners · Intake (Telegram)](img/partners-intake-telegram.png)
+- [Partners · Dispatch](img/partners-dispatch.png)
+- [Partners · Process application](img/partners-process.png)
+- [Partners · Deadlines](img/partners-control.png)
+- [Partners · Morning digest](img/partners-digest.png)
+- [Partners · Results](img/partners-results.png)
+- [System · Error alert](img/system-error-alert.png)
 - [The CRM row after `make demo-partner-multichannel`](img/partners-crm-row.png)
 - [The Telegram messages after `make demo-partner-multichannel`](img/partners-telegram-messages.png)
