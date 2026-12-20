@@ -562,6 +562,26 @@ def test_a_nickname_merges_when_one_side_has_no_link(conn):
     assert partner(conn, first["partner_id"])["channel_key"] == "twitch.tv/duke"
 
 
+def test_several_namesakes_are_not_merged_by_nickname(conn):
+    def alex(**form) -> dict:
+        return register_form(conn, nickname="Alex", platform="youtube", **form)
+
+    gaming = alex(
+        channel_url="youtube.com/@alexgaming", email="alex.gaming@example.com"
+    )
+    # One keyed Alex: an application without a link joins him.
+    assert alex(email="alex@example.com")["partner_id"] == gaming["partner_id"]
+    plays = alex(channel_url="youtube.com/@alexplays", email="alex.plays@example.com")
+    # Two of them: the nickname cannot tell which one wrote, so it picks none,
+    # and an application with a new contact makes a new partner...
+    third = alex(email="alex.third@example.com")
+    assert third["is_repeat"] is False
+    assert third["partner_id"] not in (gaming["partner_id"], plays["partner_id"])
+    # ...while the contact of one of them finds that one.
+    again = alex(email="Alex.Plays@example.com")
+    assert (again["partner_id"], again["is_repeat"]) == (plays["partner_id"], True)
+
+
 def test_a_video_link_finds_its_creator_by_nickname(conn):
     # youtu.be names one video, not a channel: no key, so the nickname decides.
     channel = register_form(

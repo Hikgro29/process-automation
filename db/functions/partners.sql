@@ -482,9 +482,9 @@ $$;
 
 -- Register one application: find the creator among the partners or add them.
 -- Duplicates are searched by the channel link, then by the nickname on the same
--- known platform when one side has no link, then by the contact. A repeat adds
--- the channel, the text and the fields the partner was missing; it never
--- overwrites what is there.
+-- known platform when one side has no link and one partner alone has that
+-- nickname, then by the contact. A repeat adds the channel, the text and the
+-- fields the partner was missing; it never overwrites what is there.
 -- Safe to call again for the same inbox row: it changes nothing the second time.
 CREATE OR REPLACE FUNCTION register_application(p_inbox_id bigint, p_fields jsonb) RETURNS jsonb
 LANGUAGE plpgsql AS $$
@@ -523,11 +523,14 @@ BEGIN
     SELECT * INTO v_partner FROM partners WHERE channel_key = v_channel_key;
     -- Two different channel links are two creators, however alike their names:
     -- the nickname counts only when the application or the partner has no key.
+    -- And only when one partner fits: of several namesakes, nobody can tell
+    -- which one wrote, so the contact decides, or the creator is new.
     IF v_partner.id IS NULL AND v_nickname_key IS NOT NULL AND v_platform <> 'other' THEN
         SELECT * INTO v_partner FROM partners
-        WHERE nickname_key = v_nickname_key AND platform = v_platform
-          AND (v_channel_key IS NULL OR channel_key IS NULL)
-        ORDER BY id LIMIT 1;
+        WHERE id = (SELECT min(id) FROM partners
+                    WHERE nickname_key = v_nickname_key AND platform = v_platform
+                      AND (v_channel_key IS NULL OR channel_key IS NULL)
+                    HAVING count(*) = 1);
     END IF;
     IF v_partner.id IS NULL AND v_contact_key IS NOT NULL THEN
         SELECT * INTO v_partner FROM partners
