@@ -183,7 +183,7 @@ To send a manager on vacation, the team types `yes` in `On vacation`; the next n
 1. It reads the `Applications` tab and copies people's edits into the database: `Status`, `Manager` and `Partner code`. When a status first leaves `new`, the time of this run becomes the partner's first response and goes into the `First response` column, so it is accurate to the hour. If that write ever fails, the next run fills the blank cell from the database.
 2. It writes each manager's number of partners in work into the `In work` column of the `Managers` tab.
 3. It sends what is due:
-   - a **reminder** to the manager when an application is still `new` 4 hours (hot) or 24 hours (warm and cold) after the first application. A partner without a manager is reminded to the head of partnerships;
+   - a **reminder** to the manager when an application is still `new` 4 hours after the first application (hot), or 24 hours after the morning digest that listed it (warm and cold: that digest is when the manager first hears of them). Until a digest has listed it, the 24 hours count from the application. A partner without a manager is reminded to the head of partnerships;
    - an **escalation** to the head of partnerships on the first hourly run at least 24 hours after the reminder, if the status is still `new`.
 
    ```
@@ -196,7 +196,7 @@ To send a manager on vacation, the team types `yes` in `On vacation`; the next n
    SteamWarden got no response for 29 h. Manager: Irina Volkova.
    ```
 
-   Each goes out once. The head of partnerships is the first row of the `Managers` tab whose `Role` is `head`.
+   Each goes out once. The head of partnerships is the first row of the `Managers` tab whose `Role` is `head`. The hours in a message count from the first application: how long the creator has waited. A warm application that comes at 10:01, a minute after the digest, is listed in the next morning's digest; if it is still `new` a day later, the 10:05 run sends its reminder, which says it has been waiting 48 h.
 
 "Partners · Morning digest" runs at 10:00. It collects the warm and cold applications that are still `new` and that the manager has not heard about yet, and sends one message per manager, best score first:
 

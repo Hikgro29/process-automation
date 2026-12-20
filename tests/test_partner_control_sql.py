@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -9,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
 HEAD = "Victor Moraru"
+STUDIO = ZoneInfo("Europe/Chisinau")
 
 
 def one(conn, query: str, *params):
@@ -118,6 +120,61 @@ def test_reminders_and_escalations_come_at_their_deadlines(conn, add_partner):
         (warm_late, "reminder", "Emily Carter", 24),
         (unscored_late, "reminder", HEAD, 30),
         (escalate, "escalation", HEAD, 52),
+    ]
+
+
+def studio_time(day: int, hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=STUDIO)
+
+
+def test_warm_and_cold_wait_24_hours_after_the_digest_that_listed_them(
+    conn, add_partner
+):
+    # A warm application at 10:01, a minute after the morning digest: the
+    # manager first hears of it in the next day's digest.
+    applied = studio_time(18, 10, 1)
+    warm = add_partner(
+        category="warm",
+        manager="Emily Carter",
+        first_application_at=applied,
+        last_application_at=applied,
+    )
+    digest = "SELECT partner_id FROM partner_digest(%s)"
+    assert conn.execute(digest, (studio_time(18, 10, 0),)).fetchall() == []
+    assert conn.execute(digest, (studio_time(19, 10, 0),)).fetchall() == [(warm,)]
+    # mark_partner_notified() stamps now(); here the digest is in the past
+    conn.execute(
+        "UPDATE partners SET notified_at = %s WHERE id = %s",
+        (studio_time(19, 10, 0), warm),
+    )
+    assert due(conn, studio_time(19, 10, 5)) == []  # told 5 minutes ago
+    assert due(conn, studio_time(20, 9, 5)) == []
+    # Due a day after the digest; the creator has waited two days.
+    assert due(conn, studio_time(20, 10, 5)) == [(warm, "reminder", "Emily Carter", 48)]
+
+
+def test_hot_waits_4_hours_and_no_digest_means_the_application_counts(
+    conn, add_partner
+):
+    # A hot application is announced at once: 4 hours after the application.
+    hot = add_partner(
+        category="hot",
+        manager="Irina Volkova",
+        first_application_at=hours_ago(4),
+        last_application_at=hours_ago(4),
+        notified_at=hours_ago(3.99),
+    )
+    # A cold one that no digest has listed (it failed, say): 24 hours after
+    # the application, as before.
+    cold = add_partner(
+        category="cold",
+        manager="Emily Carter",
+        first_application_at=hours_ago(24),
+        last_application_at=hours_ago(24),
+    )
+    assert due(conn) == [
+        (hot, "reminder", "Irina Volkova", 4),
+        (cold, "reminder", "Emily Carter", 24),
     ]
 
 

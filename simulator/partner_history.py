@@ -90,7 +90,9 @@ HOT_RESPONSE_HOURS = (0.25, 6.0, 1.0)  # low, high, most likely
 RESPONSE_MEDIAN_HOURS = {"warm": 5, "cold": 9}
 RESPONSE_SPREAD = 0.8  # lognormal sigma
 RESPONSE_MAX_HOURS = 96
-DEADLINE_HOURS = {"hot": 4, "warm": 24, "cold": 24}  # as in partner_reminders_due
+# The first reminder, as in partner_reminders_due: a hot application 4 hours
+# after it came, warm and cold ones 24 hours after the digest that listed them.
+DEADLINE_HOURS = {"hot": 4, "warm": 24, "cold": 24}
 ESCALATION_HOURS = 24
 # Talks take a week: the team decides 7-9 days after the application, and some
 # talks last up to a month. So the last week is all new or in progress.
@@ -312,7 +314,10 @@ def plan_team_work(
         respond = at_work(rng, received_at + timedelta(hours=hours))
         # In the next digest, unless a manager took it up from the sheet before.
         notified = min(next_digest(processed_at), respond)
-    reminder = next_check(received_at + timedelta(hours=DEADLINE_HOURS[category]))
+    # The deadline counts from the moment the manager heard of the application:
+    # the hot alert goes out at once, warm and cold wait for the digest.
+    deadline_from = received_at if category == "hot" else notified
+    reminder = next_check(deadline_from + timedelta(hours=DEADLINE_HOURS[category]))
     escalation = reminder + timedelta(hours=ESCALATION_HOURS)
     if rng.random() < LONG_TALKS_SHARE:
         extra_days = rng.uniform(*LONG_TALKS_EXTRA_DAYS)

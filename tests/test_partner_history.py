@@ -116,6 +116,7 @@ def test_statuses_follow_the_age_of_the_application(conn):
     )
     by_age = defaultdict(Counter)
     hours = defaultdict(list)
+    warm_or_cold_reminders = 0
     for status, category, first, response, notified, reminded, escalated in partners:
         age = (FINISH - first).days
         if age < 7 or age >= 9:  # the team decides 7-9 days after the application
@@ -126,8 +127,14 @@ def test_statuses_follow_the_age_of_the_application(conn):
             hours[category].append((response - first).total_seconds() / 3600)
             assert notified is not None and notified <= response
         if reminded is not None:
-            deadline = 4 if category == "hot" else 24
-            assert reminded >= first + timedelta(hours=deadline)
+            # A hot one 4 hours after the application; warm and cold ones 24
+            # hours after the digest that told the manager about them.
+            if category == "hot":
+                assert reminded >= first + timedelta(hours=4)
+            else:
+                warm_or_cold_reminders += 1
+                assert notified is not None
+                assert reminded >= notified + timedelta(hours=24)
             assert response is None or response > reminded
         if escalated is not None:
             assert escalated == reminded + timedelta(hours=24)
@@ -140,6 +147,7 @@ def test_statuses_follow_the_age_of_the_application(conn):
     median = {category: sorted(h)[len(h) // 2] for category, h in hours.items()}
     assert median["hot"] < median["warm"] < median["cold"]
     assert summary["reminded"] > summary["escalated"]  # escalations are rare
+    assert warm_or_cold_reminders > 0  # the digest rule above was checked
 
 
 def test_csv_has_the_sheet_columns_and_a_row_per_partner(conn, tmp_path):

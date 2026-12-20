@@ -993,9 +993,13 @@ $$;
 
 -- Applications nobody has taken into work in time (the status is still 'new'):
 --   'reminder' to the manager, or to the head when there is no manager yet:
---       a hot one after 4 hours, the rest after 24 hours;
+--       a hot one 4 hours after the application, announced at once; the rest
+--       24 hours after the morning digest that told the manager about them
+--       (notified_at), or after the application while no digest has;
 --   'escalation' to the head: 24 hours after the reminder.
--- Each is due once (see mark_partner_reminders). p_now lets tests move the clock.
+-- waiting_hours counts from the first application: how long the creator has
+-- waited. Each is due once (see mark_partner_reminders). p_now lets tests move
+-- the clock.
 CREATE OR REPLACE FUNCTION partner_reminders_due(p_head text, p_now timestamptz DEFAULT now())
 RETURNS TABLE (partner_id bigint, kind text, recipient text, manager text, nickname text,
                category text, waiting_hours integer)
@@ -1008,9 +1012,10 @@ LANGUAGE sql STABLE AS $$
     CROSS JOIN LATERAL (
         SELECT 'reminder' AS kind
         WHERE p.reminded_at IS NULL
-          AND p.first_application_at <= p_now - CASE WHEN p.category = 'hot'
-                                                     THEN interval '4 hours'
-                                                     ELSE interval '24 hours' END
+          AND CASE WHEN p.category = 'hot'
+                   THEN p.first_application_at + interval '4 hours'
+                   ELSE coalesce(p.notified_at, p.first_application_at) + interval '24 hours'
+              END <= p_now
         UNION ALL
         SELECT 'escalation'
         WHERE p.reminded_at <= p_now - interval '24 hours' AND p.escalated_at IS NULL
