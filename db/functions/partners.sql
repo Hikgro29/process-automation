@@ -268,10 +268,12 @@ DECLARE
 BEGIN
     -- A link to a known platform, with or without https://, else any http(s) link.
     -- The look-behind keeps emails and longer domains out: wolf@x.com, about.me.
+    -- The look-ahead ends the domain, so x.company, t.messages or
+    -- instagram.community give no link.
     v_link := coalesce(
         (regexp_match(v_text, '(?<![[:alnum:]@./-])(?:https?://)?(?:(?:www|m|mobile)\.)?'
             '(?:youtube\.com|youtu\.be|twitch\.tv|tiktok\.com|instagram\.com|t\.me'
-            '|telegram\.me|x\.com|twitter\.com)(?:/[^[:space:]]*)?', 'i'))[1],
+            '|telegram\.me|x\.com|twitter\.com)(?![[:alnum:]-])(?:/[^[:space:]]*)?', 'i'))[1],
         (regexp_match(v_text, 'https?://[^[:space:]]+', 'i'))[1]);
     -- The end of a sentence is not part of the link.
     v_link := regexp_replace(v_link, '[.,;:!?)»"'']+$', '');

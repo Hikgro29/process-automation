@@ -210,6 +210,26 @@ def test_free_text_gives_basic_fields(conn):
     }
 
 
+# The link that extract_basic_fields() finds in a text.
+LINKS_IN_TEXT = {
+    # a longer domain is not the platform's
+    "Our x.company profile": None,
+    "see t.messages": None,
+    "instagram.community": None,
+    # the end of a sentence is not part of the link
+    "Find me on x.com/RavenRO.": "x.com/RavenRO",
+    "Канал: t.me/BaronPlays, пишите!": "t.me/BaronPlays",
+    "My channel (youtube.com/@IronWolf) has 120k subscribers": "youtube.com/@IronWolf",
+    "Streams on twitch.tv": "twitch.tv",
+}
+
+
+def test_a_platform_link_ends_where_its_domain_ends(conn):
+    query = "SELECT extract_basic_fields(%s)->>'channel_url'"
+    links = {text: one(conn, query, text) for text in LINKS_IN_TEXT}
+    assert links == LINKS_IN_TEXT
+
+
 def test_contact_is_a_handle_outside_the_links(conn):
     text = "Канал t.me/BaronPlays и youtube.com/@BaronPlays, пишите @baron_manager."
     fields = one(conn, "SELECT extract_basic_fields(%s)", text)
