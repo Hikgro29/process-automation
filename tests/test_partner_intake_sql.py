@@ -171,7 +171,8 @@ def test_paths_a_site_keeps_for_itself_name_no_account(conn):
 
 
 # Only the known shapes of a link to an account count there; any other path
-# names no account, whatever its segments look like. One row per shape at least.
+# names no account, whatever its segments look like. Every shape has a row here
+# or in VIDEO_LINKS and SITE_PATHS.
 ACCOUNT_LINKS = {
     # t.me: <user>, <user>/<post>, s/<user>, s/<user>/<post>, boost/<user>
     "t.me/s/BaronPlays/123": "t.me/baronplays",
@@ -187,12 +188,25 @@ ACCOUNT_LINKS = {
     "instagram.com/IronWolf/unknown/page": None,
     "instagram.com/_u/_u": None,
     "instagram.com/@_u": None,
+    "instagram.com/invites": None,
+    "instagram.com/stories": None,
     # x.com: <user>, <user>/status/<id>/..., <user>/media and the other tabs
     "x.com/RavenRO/media": "x.com/ravenro",
     "x.com/RavenRO/with_replies": "x.com/ravenro",
     "x.com/RavenRO/verified_followers": "x.com/ravenro",
+    "x.com/RavenRO/likes": "x.com/ravenro",
+    "x.com/RavenRO/highlights": "x.com/ravenro",
+    "x.com/RavenRO/articles": "x.com/ravenro",
+    "x.com/RavenRO/followers": "x.com/ravenro",
+    "x.com/RavenRO/following": "x.com/ravenro",
     "x.com/RavenRO/status/1/photo/1": "x.com/ravenro",
     "x.com/premium": None,
+    "x.com/verified": None,
+    "x.com/communities": None,
+    "x.com/lists": None,
+    "x.com/bookmarks": None,
+    "x.com/topics": None,
+    "x.com/en": None,
     "x.com/RavenRO/unknown": None,
     "x.com/RavenRO/status/notanumber": None,
     # twitch.tv: <user>, <user>/videos|clips|about|schedule|collections,
@@ -203,8 +217,10 @@ ACCOUNT_LINKS = {
     "twitch.tv/gearqueen/about": "twitch.tv/gearqueen",
     "twitch.tv/gearqueen/clips": "twitch.tv/gearqueen",
     "twitch.tv/gearqueen/schedule": "twitch.tv/gearqueen",
+    "twitch.tv/gearqueen/collections": "twitch.tv/gearqueen",
     "twitch.tv/gearqueen/somethingelse/x": None,
     "twitch.tv/embed": None,
+    "twitch.tv/subs": None,
 }
 
 
@@ -236,8 +252,10 @@ def test_a_link_to_an_unknown_site_with_a_query_gives_no_key(conn):
     }
     assert keys == OTHER_SITES
     # The named platforms still drop their query: it names no account there.
-    assert one(conn, "SELECT normalize_channel_url(%s)", "youtu.be/x?si=1") is None
     query = "SELECT normalize_channel_url(%s)"
+    assert one(conn, query, "https://www.youtube.com/@IronWolf?si=1") == (
+        "youtube.com/@ironwolf"
+    )
     assert one(conn, query, "https://www.instagram.com/ravenro/?igsh=AbC") == (
         "instagram.com/ravenro"
     )
