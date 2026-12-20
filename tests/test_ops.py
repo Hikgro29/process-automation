@@ -10,6 +10,7 @@ from ops.env import read_env, set_env_value
 from ops.n8n import (
     WORKFLOW_FILES,
     WORKFLOWS_DIR,
+    ai_status,
     app_settings,
     build_credentials,
     chats_from_updates,
@@ -160,6 +161,19 @@ def test_app_settings_switch_ai_on_with_a_key():
         "ai_enabled": "false",
     }
     assert app_settings({**ENV, "ANTHROPIC_API_KEY": "sk-test"})["ai_enabled"] == "true"
+
+
+def test_setup_says_whether_ai_extraction_is_on():
+    # The line follows ai_enabled, so the two always agree.
+    with_key = {**ENV, "ANTHROPIC_API_KEY": "sk-test"}
+    assert ai_status(with_key) == "AI extraction: on."
+    assert app_settings(with_key)["ai_enabled"] == "true"
+    for without_key in (ENV, {**ENV, "ANTHROPIC_API_KEY": ""}):
+        assert ai_status(without_key) == (
+            "AI extraction: off (ANTHROPIC_API_KEY is empty in .env). "
+            "Free-text applications get the rules' fields and the flag manual_review."
+        )
+        assert app_settings(without_key)["ai_enabled"] == "false"
 
 
 # An export of n8n 3.6.8, shortened.

@@ -143,6 +143,20 @@ def app_settings(env: dict[str, str]) -> dict[str, str]:
     }
 
 
+def ai_status(env: dict[str, str]) -> str:
+    """The line of `make n8n-setup` about AI extraction; it follows ai_enabled.
+
+    The Claude credential is listed either way (it exists empty without a key),
+    so only this line tells whether Claude reads free-text applications.
+    """
+    if app_settings(env)["ai_enabled"] == "true":
+        return "AI extraction: on."
+    return (
+        "AI extraction: off (ANTHROPIC_API_KEY is empty in .env). "
+        "Free-text applications get the rules' fields and the flag manual_review."
+    )
+
+
 def build_credentials(
     env: dict[str, str], google_key: dict | None = None
 ) -> list[dict]:
@@ -274,6 +288,7 @@ def setup() -> None:
     credentials = build_credentials(env, read_google_key(env))
     import_credentials(credentials)
     print(f"Credentials: {', '.join(item['name'] for item in credentials)}.")
+    print(ai_status(env))
 
 
 def deploy() -> None:

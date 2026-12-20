@@ -230,7 +230,7 @@ Free-text applications from Telegram, Discord and email say things like "120k su
   ```
 
   Later failures in the same 24 hours send nothing, so a run-out balance or a wrong key gives one message a day, not one per application. A refusal, a cut-off answer, broken JSON or an answer with nothing usable concerns one application: it already gets `manual_review` and sends no alert. The journal keeps `ai_failed` for every failure and `ai_alerted` for the alert. If Telegram does not take the alert, the journal also gets `alert_failed`, and the application goes on as usual.
-- **Without a key** everything else runs. `make n8n-setup` creates an empty "Claude API key" credential, because n8n refuses to publish a workflow whose credential is missing, and sets `ai_enabled` to `false`, so the AI step is skipped. Free-text applications then get the rules' fields and the flag `manual_review`, and they usually score lower. Take the Discord example of `make demo-partner-send` (RustyLancer, Twitch, 18,000 followers, Romania): on the rules alone it scores 25 (`cold`); with the audience language and country filled in, the same rules give 45 (`warm`).
+- **Without a key** everything else runs. `make n8n-setup` creates an empty "Claude API key" credential, because n8n refuses to publish a workflow whose credential is missing, and sets `ai_enabled` to `false`, so the AI step is skipped; it prints `AI extraction: off`. Free-text applications then get the rules' fields and the flag `manual_review`, and they usually score lower. Take the Discord example of `make demo-partner-send` (RustyLancer, Twitch, 18,000 followers, Romania): on the rules alone it scores 25 (`cold`); with the audience language and country filled in, the same rules give 45 (`warm`).
 - **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the partner's row in the database got, field by field (platform, link, audience size, audience language and country). Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them.
 
 ## Failures
@@ -377,13 +377,14 @@ Follow [Run it locally](../README.md#run-it-locally) and set up three outside th
    - Put the spreadsheet's id (the part of its address between `/d/` and `/edit`) into `PARTNERS_SHEET_ID`, and the gid of the `Applications` tab (the number after `gid=`) into `PARTNERS_APPLICATIONS_GID`.
 3. **Optional: a Claude API key** from the Claude Console, in `ANTHROPIC_API_KEY`.
 
-Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created. Check that the line names all five:
+Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created and whether Claude reads free-text applications. Check that the first line names all five:
 
 ```
 Credentials: Game database (n8n_app), Partner intake token, Studio bot, Google service account, Claude API key.
+AI extraction: on.
 ```
 
-"Studio bot" is missing when `TELEGRAM_BOT_TOKEN` is empty. "Google service account" is missing when the key file is not where `GOOGLE_SERVICE_ACCOUNT_FILE` points, and `make n8n-setup` does not warn about it. "Claude API key" is always there: without a key it is created empty.
+"Studio bot" is missing when `TELEGRAM_BOT_TOKEN` is empty. "Google service account" is missing when the key file is not where `GOOGLE_SERVICE_ACCOUNT_FILE` points, and `make n8n-setup` does not warn about it. "Claude API key" is always there: without a key it is created empty, and the second line says `AI extraction: off (ANTHROPIC_API_KEY is empty in .env). Free-text applications get the rules' fields and the flag manual_review.`
 
 To see the workflows and every run, open http://localhost:5678 and create the owner account (any email: n8n sends none). The first hourly Deadlines run after the deploy may send reminders and escalations to the team group for the partners of the seeded history that are still `new`.
 

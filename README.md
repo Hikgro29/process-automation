@@ -73,8 +73,10 @@ outside accounts ([how to set them up](docs/partners.md#before-the-first-run)):
     database and n8n; run it again after you change those values. Check its
     `Credentials:` line: it must name all five (Game database, Partner intake token,
     Studio bot, Google service account, Claude API key). Without the Google key file
-    the Google credential is skipped silently. Then `make n8n-deploy` loads the
-    workflows from `workflows/` into n8n and publishes them.
+    the Google credential is skipped silently. The next line says
+    `AI extraction: on.` with a Claude key and `AI extraction: off (...)` without
+    one. Then `make n8n-deploy` loads the workflows from `workflows/` into n8n and
+    publishes them.
 11. Run the demos, for example `make demo-partner-multichannel`
     ([what each one shows](docs/partners.md#run-the-demos)).
 
