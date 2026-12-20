@@ -1,15 +1,16 @@
-"""The Code nodes that check input and compose messages, run by Node.js outside n8n.
+"""The checks and messages of the partner workflows, run outside n8n.
 
-Each test takes a node's code from its workflow file, so it tests what ships,
-and runs it with tests/js/run_code_node.js (see tests/test_partner_ai_code.py).
+The intake check, the Telegram messages, the sheet cells and the failure alert
+are Code nodes; the journal line of the status sync is a Postgres node with an
+n8n expression. Each test takes the code from its workflow file, so it tests
+what ships. The JavaScript runs under Node.js (the run_js fixtures of
+tests/conftest.py), the SQL on a test database (run_node). The tests that need
+Node.js are skipped without it; the others still run.
 """
 
 import json
 import random
-import shutil
-import subprocess
 from datetime import datetime, timezone
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -23,12 +24,6 @@ from simulator.applications import (
 )
 from simulator.demo import EXAMPLES
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None, reason="Node.js is not installed"
-)
-
-RUNNER = Path(__file__).parent / "js" / "run_code_node.js"
-
 
 def load_nodes(file_name: str) -> dict[str, dict]:
     workflow = json.loads((WORKFLOWS_DIR / file_name).read_text(encoding="utf-8"))
@@ -39,44 +34,6 @@ INTAKE = load_nodes("partners-intake-webhook.json")
 PROCESS = load_nodes("partners-process.json")
 DISPATCH = load_nodes("partners-dispatch.json")
 CONTROL = load_nodes("partners-control.json")
-
-
-def run_js(code: str, items=(), nodes=None):
-    """What the code returns for these input items and earlier nodes."""
-    payload = {
-        "code": code,
-        "input": list(items),
-        "nodes": nodes or {},
-        "execution": {"id": "1"},
-    }
-    result = subprocess.run(
-        ["node", str(RUNNER)],
-        input=json.dumps(payload),
-        capture_output=True,
-        encoding="utf-8",
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
-
-
-def run_code(node: dict, items=(), nodes=None) -> dict:
-    """The json of the one item a Code node returns.
-
-    n8n takes a single item or a list of items; both come back as one json.
-    """
-    out = run_js(node["parameters"]["jsCode"], items, nodes)
-    items = out if isinstance(out, list) else [out]
-    assert len(items) == 1 and list(items[0]) == ["json"], items
-    return items[0]["json"]
-
-
-def query_parameters(node: dict, items=(), nodes=None) -> list:
-    """The Query Parameters of a Postgres node: an n8n expression "={{ ... }}"."""
-    expression = node["parameters"]["options"]["queryReplacement"]
-    assert expression.startswith("={{ ") and expression.endswith(" }}"), expression
-    return run_js(f"return ({expression[4:-3]});", items, nodes)
 
 
 # --- Check application ------------------------------------------------------
@@ -93,18 +50,30 @@ ISO_TIME_ERROR = (
 )
 
 
-def check(**changes) -> dict:
+@pytest.fixture
+def check(run_code):
     """What "Check application" makes of VALID with some fields changed."""
-    return run_code(INTAKE["Check application"], items=[{"body": {**VALID, **changes}}])
+
+    def run(**changes) -> dict:
+        body = {**VALID, **changes}
+        return run_code(INTAKE["Check application"], items=[{"body": body}])
+
+    return run
 
 
-def errors(**changes) -> list[str]:
-    out = check(**changes)
-    assert out["valid"] is (out["error"] == "")
-    return out["error"].split("; ") if out["error"] else []
+@pytest.fixture
+def errors(check):
+    """The reasons "Check application" gives for VALID with some fields changed."""
+
+    def find(**changes) -> list[str]:
+        out = check(**changes)
+        assert out["valid"] is (out["error"] == "")
+        return out["error"].split("; ") if out["error"] else []
+
+    return find
 
 
-def test_a_valid_body_goes_on_as_it_came():
+def test_a_valid_body_goes_on_as_it_came(check):
     assert check() == {"valid": True, "error": "", **VALID}
     # form_fields and received_at may be left out
     out = check(form_fields=None, received_at=None)
@@ -124,11 +93,11 @@ def test_a_valid_body_goes_on_as_it_came():
         ({"form_fields": "nickname=Alex"}, "form_fields must be an object"),
     ],
 )
-def test_each_rejection_says_why(changes, error):
+def test_each_rejection_says_why(errors, changes, error):
     assert errors(**changes) == [error]
 
 
-def test_an_empty_body_names_every_missing_field():
+def test_an_empty_body_names_every_missing_field(run_code):
     out = run_code(INTAKE["Check application"], items=[{"body": {}}])
     assert (out["valid"], out["error"]) == (
         False,
@@ -148,18 +117,18 @@ def test_an_empty_body_names_every_missing_field():
         ({"raw_text": "😀" * 10001}, "raw_text is longer than 10000 characters"),
     ],
 )  # fmt: skip
-def test_oversized_fields_are_rejected(changes, error):
+def test_oversized_fields_are_rejected(errors, changes, error):
     assert errors(**changes) == [error]
 
 
-def test_fields_at_their_limits_pass():
+def test_fields_at_their_limits_pass(errors):
     assert errors(raw_text="😀" * 10000) == []  # 20,000 UTF-16 units
     assert errors(external_id="x" * 200, form_fields={"offer": "x" * 1000}) == []
     # Only texts have a limit: numbers and booleans pass as they are.
     assert errors(form_fields={"audience_size": 10**30, "agreed": True}) == []
 
 
-def test_every_oversized_field_is_named():
+def test_every_oversized_field_is_named(errors):
     long_fields = {
         "nickname": "n" * 1001,
         "offer": "o" * 2000,
@@ -199,12 +168,12 @@ BAD_TIMES = [
 
 
 @pytest.mark.parametrize("received_at", BAD_TIMES)
-def test_received_at_must_be_an_iso_time_with_a_zone(received_at):
+def test_received_at_must_be_an_iso_time_with_a_zone(errors, received_at):
     assert errors(received_at=received_at) == [ISO_TIME_ERROR]
 
 
 @pytest.mark.parametrize("received_at", [*GOOD_TIMES, None])
-def test_received_at_may_be_any_iso_time_with_a_zone_or_none(received_at):
+def test_received_at_may_be_any_iso_time_with_a_zone_or_none(check, received_at):
     out = check(received_at=received_at)
     assert (out["valid"], out["received_at"]) == (True, received_at)
 
@@ -233,7 +202,7 @@ EDGE_TIMES = [
 ]
 
 
-def test_the_check_lets_through_exactly_the_times_postgresql_takes(conn):
+def test_the_check_lets_through_exactly_the_times_postgresql_takes(conn, errors):
     # So a time that passes the check is saved, and any other gets 400, not 500.
     for received_at in EDGE_TIMES:
         try:
@@ -245,7 +214,7 @@ def test_the_check_lets_through_exactly_the_times_postgresql_takes(conn):
         assert (errors(received_at=received_at) == []) == taken, received_at
 
 
-def test_what_the_simulator_and_the_demos_send_passes():
+def test_what_the_simulator_and_the_demos_send_passes(run_code):
     # partner-send sends the examples without a time; the other demos and the
     # history give the time of the application, in UTC.
     payloads = [
@@ -287,19 +256,24 @@ STEAM_WARDEN = {
 ROW_LINK = "https://docs.google.com/spreadsheets/d/sheet-1/edit#gid=0&amp;range=A614"
 
 
-def compose(name: str, **partner) -> str:
+@pytest.fixture
+def compose(run_code):
     """The text a Compose node gives Telegram for the partner's CRM row."""
-    out = run_code(
-        PROCESS[name],
-        items=[{"p": {**STEAM_WARDEN, **partner}}],
-        nodes={
-            "Settings": SETTINGS,
-            "Find row": {"row_number": 614},
-            "Start": {"id": 812, "channel": "discord"},
-        },
-    )
-    assert list(out) == ["text"]
-    return out["text"]
+
+    def run(name: str, **partner) -> str:
+        out = run_code(
+            PROCESS[name],
+            items=[{"p": {**STEAM_WARDEN, **partner}}],
+            nodes={
+                "Settings": SETTINGS,
+                "Find row": {"row_number": 614},
+                "Start": {"id": 812, "channel": "discord"},
+            },
+        )
+        assert list(out) == ["text"]
+        return out["text"]
+
+    return run
 
 
 def visible_length(text: str) -> int:
@@ -309,7 +283,7 @@ def visible_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def test_the_hot_alert_lists_the_partner():
+def test_the_hot_alert_lists_the_partner(compose):
     assert compose("Compose hot") == "\n".join(
         [
             "🔥 Hot application · for Irina Volkova",
@@ -322,7 +296,7 @@ def test_the_hot_alert_lists_the_partner():
     )
 
 
-def test_long_values_are_cut_in_the_hot_alert():
+def test_long_values_are_cut_in_the_hot_alert(compose):
     text = compose(
         "Compose hot",
         Nickname="N" * 5000,
@@ -340,7 +314,7 @@ def test_long_values_are_cut_in_the_hot_alert():
     assert visible_length(text) < 1300
 
 
-def test_the_hot_alert_stays_short_whatever_the_fields_hold():
+def test_the_hot_alert_stays_short_whatever_the_fields_hold(compose):
     # Emoji take two UTF-16 units each and are never cut in half; HTML is
     # escaped after the cut, so no entity is cut either.
     text = compose(
@@ -357,7 +331,7 @@ def test_the_hot_alert_stays_short_whatever_the_fields_hold():
     assert visible_length(text) < 2000
 
 
-def test_a_long_nickname_is_cut_in_the_repeat_note():
+def test_a_long_nickname_is_cut_in_the_repeat_note(compose):
     assert compose("Compose repeat", Nickname="😀" * 5000) == "\n".join(
         [
             f"↩️ {'😀' * 60}… wrote again (discord) · for Irina Volkova",
@@ -367,7 +341,7 @@ def test_a_long_nickname_is_cut_in_the_repeat_note():
     )
 
 
-def test_html_in_the_fields_is_escaped():
+def test_html_in_the_fields_is_escaped(compose):
     # Telegram reads the messages as HTML: a creator's text cannot add markup.
     hot = compose("Compose hot", Nickname="Tom & <Jerry>", Offer="<b>free</b> & more")
     assert hot.split("\n")[1].startswith("Tom &amp; &lt;Jerry&gt; · YouTube")
@@ -379,9 +353,14 @@ def test_html_in_the_fields_is_escaped():
 # --- Row fields -------------------------------------------------------------
 
 
-def row_fields(row: dict) -> dict:
+@pytest.fixture
+def row_fields(run_code):
     """The row "Upsert row" gets from "Row fields"."""
-    return run_code(PROCESS["Row fields"], items=[{"row": row}])
+
+    def run(row: dict) -> dict:
+        return run_code(PROCESS["Row fields"], items=[{"row": row}])
+
+    return run
 
 
 @pytest.mark.parametrize(
@@ -395,12 +374,12 @@ def row_fields(row: dict) -> dict:
         "\rReturned",
     ],
 )
-def test_text_sheets_would_take_for_a_formula_gets_an_apostrophe(text):
+def test_text_sheets_would_take_for_a_formula_gets_an_apostrophe(row_fields, text):
     # Sheets shows such text as written and hides the apostrophe.
     assert row_fields({"Offer": text}) == {"Offer": f"'{text}"}
 
 
-def test_other_text_and_numbers_stay_as_they_are():
+def test_other_text_and_numbers_stay_as_they_are(row_fields):
     row = {
         "Partner ID": 12,
         "Nickname": "Iron=Wolf",
@@ -422,19 +401,26 @@ def test_other_text_and_numbers_stay_as_they_are():
 REASON = "Bad request - please check your parameters"
 
 
-def failure_alert(
-    last_step: str | None, is_repeat: bool = False, category: str | None = None
-) -> list[str]:
+@pytest.fixture
+def failure_alert(run_code):
     """The lines of the admin alert about a failed application."""
-    failure = {"id": 727, "reason": REASON, "is_repeat": is_repeat}
-    out = run_code(
-        DISPATCH["Compose alert"],
-        nodes={
-            "Mark failed": {**failure, "last_step": last_step, "category": category},
-            "Process each": {},
-        },
-    )
-    return out["text"].split("\n")
+
+    def run(last_step: str | None, is_repeat: bool, category: str | None) -> list[str]:
+        failure = {"id": 727, "reason": REASON, "is_repeat": is_repeat}
+        out = run_code(
+            DISPATCH["Compose alert"],
+            nodes={
+                "Mark failed": {
+                    **failure,
+                    "last_step": last_step,
+                    "category": category,
+                },
+                "Process each": {},
+            },
+        )
+        return out["text"].split("\n")
+
+    return run
 
 
 @pytest.mark.parametrize(
@@ -454,11 +440,12 @@ def failure_alert(
         ("sheet_upserted", False, "warm", "Find row"),
         ("sheet_upserted", False, "cold", "Find row"),
         ("notified_hot", False, "hot", "Finish"),
+        ("notified_repeat", True, "hot", "Finish"),
         ("queued_for_digest", False, "warm", "Finish"),
     ],
 )
 def test_the_failure_alert_names_a_node_of_the_process_workflow(
-    last_step, is_repeat, category, step
+    failure_alert, last_step, is_repeat, category, step
 ):
     # The step after the last action in the journal, by its name in the editor.
     assert step in PROCESS
@@ -473,7 +460,7 @@ def test_the_failure_alert_names_a_node_of_the_process_workflow(
 
 
 def test_the_journal_says_how_many_sheet_rows_the_sync_ignored(
-    conn, add_partner, run_node
+    conn, add_partner, run_node, query_parameters
 ):
     partner_id = add_partner()
     row = {"Partner ID": partner_id, "Manager": "", "Partner code": ""}

@@ -494,14 +494,15 @@ def test_same_link_written_differently_is_one_partner(conn):
 
 
 def test_same_nickname_counts_only_on_a_known_platform(conn):
-    def register_form(**form) -> int:
+    def partner_of(**form) -> int:
+        """The partner a form application is registered to."""
         return register(conn, add_inbox(conn, "form", form_fields=form))["partner_id"]
 
-    gear_queen = register_form(nickname="@Gear Queen", platform="twitch")
-    assert register_form(nickname="gearqueen", platform="Twitch") == gear_queen
-    assert register_form(nickname="gearqueen", platform="tiktok") != gear_queen
-    duke = register_form(nickname="Duke")
-    assert register_form(nickname="Duke") != duke  # platform unknown: not enough
+    gear_queen = partner_of(nickname="@Gear Queen", platform="twitch")
+    assert partner_of(nickname="gearqueen", platform="Twitch") == gear_queen
+    assert partner_of(nickname="gearqueen", platform="tiktok") != gear_queen
+    duke = partner_of(nickname="Duke")
+    assert partner_of(nickname="Duke") != duke  # platform unknown: not enough
 
 
 def register_form(conn, **form) -> dict:
