@@ -7,10 +7,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from psycopg.rows import dict_row
 
-from simulator.applications import is_hot
+from simulator.applications import is_hot, make_creator, render_application
 from simulator.demo import (
     CHANNELS,
     EXAMPLES,
+    ai_check_pairs,
+    ai_check_plan,
+    ai_check_table,
+    ai_journal_lines,
     broken_setting,
     build_intake_payload,
     check_digest,
@@ -19,11 +23,14 @@ from simulator.demo import (
     check_stream,
     digest_results,
     free_nickname,
+    main,
     message_id,
     multichannel_results,
     new_creator,
     outage_results,
     outage_timeline,
+    require_ai_enabled,
+    score_ai_check,
     stream_plan,
     stream_results,
 )
@@ -495,3 +502,235 @@ def test_broken_setting_refuses_a_value_left_by_a_stopped_run(conn):
     with pytest.raises(SystemExit, match="no telegram_team_chat_id"):
         with broken_setting(conn, "telegram_team_chat_id", "0"):
             pass
+
+
+def test_ai_check_plan_pairs_every_channel_with_every_language():
+    plan = ai_check_plan(10)
+    assert [channel for _, channel, _ in plan] == ["discord", "email"] * 5
+    assert [language for _, _, language in plan] == ["ru", "ro", "en"] * 3 + ["ru"]
+    assert {(channel, language) for _, channel, language in plan[:6]} == {
+        (channel, language)
+        for channel in ("discord", "email")
+        for language in ("ru", "ro", "en")
+    }
+    # Applications without the link or the audience: the right answer is nothing.
+    kinds = [kind for kind, _, _ in plan]
+    assert [index for index, kind in enumerate(kinds) if kind == "no_link"] == [1, 6]
+    assert [index for index, kind in enumerate(kinds) if kind == "no_audience"] == [
+        3,
+        8,
+    ]
+
+
+def test_ai_check_plan_needs_three_applications():
+    assert [kind for kind, _, _ in ai_check_plan(3)] == ["full", "no_link", "full"]
+    with pytest.raises(ValueError, match="at least 3"):
+        ai_check_plan(2)
+
+
+def test_new_creator_without_a_wish_gives_hot_and_other_creators():
+    rng = random.Random(7)
+    taken: set[str] = set()
+    creators = [new_creator(rng, taken, "en", hot=None) for _ in range(40)]
+    assert {is_hot(creator) for creator in creators} == {True, False}
+    assert len(taken) == 40
+
+
+def right_answers(nickname="IronWolf", audience_size=120000) -> tuple[dict, dict]:
+    """What an application states, and a partner who has exactly that."""
+    expected = {
+        "nickname": nickname,
+        "platform": "youtube",
+        "channel_url": f"youtube.com/@{nickname.lower()}",
+        "contact": "ironwolf@example.com",
+        "audience_size": audience_size,
+        "audience_language": "ru",
+        "audience_country": "MD",
+        "offer": "review",
+    }
+    actual = {
+        key: expected[key]
+        for key in (
+            "platform",
+            "channel_url",
+            "audience_size",
+            "audience_language",
+            "audience_country",
+        )
+    }
+    return expected, actual
+
+
+def ten_right_pairs() -> list[tuple[dict, dict | None]]:
+    return [right_answers(f"Creator{number}") for number in range(10)]
+
+
+def test_ai_check_passes_when_everything_is_right():
+    score = score_ai_check(ten_right_pairs())
+    assert score["fields"]["platform"] == (10, 10)
+    assert (score["matched"], score["total"], score["percent"]) == (50, 50, 100)
+    assert score["mismatches"] == []
+    assert all(problem is None for _, problem in score["results"])
+    assert [check for check, _ in score["results"]][:2] == [
+        "channel_url: 10 of 10",
+        "platform: 10 of 10",
+    ]
+
+
+def test_ai_check_allows_two_wrong_in_ten_for_the_other_fields():
+    pairs = ten_right_pairs()
+    for _, actual in pairs[:2]:
+        assert actual is not None
+        actual["audience_language"] = "en"
+    score = score_ai_check(pairs)
+    assert score["fields"]["audience_language"] == (8, 10)
+    assert all(problem is None for _, problem in score["results"])
+    assert score["mismatches"][0] == "Creator0 audience_language: expected ru, got en"
+    assert score["percent"] == 96
+
+
+def test_ai_check_fails_below_eighty_percent():
+    pairs = ten_right_pairs()
+    for _, actual in pairs[:3]:
+        assert actual is not None
+        actual["audience_country"] = "RO"
+    score = score_ai_check(pairs)
+    assert [(check, problem) for check, problem in score["results"] if problem] == [
+        ("audience_country: 7 of 10", "below 80%")
+    ]
+
+
+@pytest.mark.parametrize("field", ["channel_url", "platform"])
+def test_ai_check_needs_the_link_and_platform_in_every_application(field):
+    pairs = ten_right_pairs()
+    expected, actual = pairs[4]
+    assert actual is not None
+    actual[field] = "twitch.tv/other" if field == "channel_url" else "other"
+    score = score_ai_check(pairs)
+    assert [(check, problem) for check, problem in score["results"] if problem] == [
+        (f"{field}: 9 of 10", "must be right in every application")
+    ]
+    assert score["mismatches"] == [
+        f"Creator4 {field}: expected {expected[field]}, got {actual[field]}"
+    ]
+
+
+def test_ai_check_takes_an_audience_within_one_percent():
+    expected, actual = right_answers(audience_size=120000)
+    for size, same in ((120000, True), (120900, True), (119100, True), (121300, False)):
+        actual["audience_size"] = size
+        fields = score_ai_check([(expected, actual)])["fields"]
+        assert (fields["audience_size"] == (1, 1)) is same, size
+
+
+def test_ai_check_wants_nothing_where_the_text_states_nothing():
+    expected, actual = right_answers()
+    expected.update(audience_size=None, channel_url=None)
+    actual.update(audience_size=None, channel_url=None)
+    assert score_ai_check([(expected, actual)])["mismatches"] == []
+    # A guessed number or link is wrong, and the check says what was guessed.
+    actual.update(audience_size=5000, channel_url="youtube.com/@guess")
+    assert score_ai_check([(expected, actual)])["mismatches"] == [
+        "IronWolf channel_url: expected nothing, got youtube.com/@guess",
+        "IronWolf audience_size: expected nothing, got 5000",
+    ]
+
+
+def test_ai_check_counts_an_application_without_a_partner_as_wrong():
+    expected, _ = right_answers()
+    score = score_ai_check([(expected, None)])
+    assert score["matched"] == 0
+    assert score["mismatches"] == ["IronWolf: no partner was made"]
+    assert all(problem for _, problem in score["results"])
+
+
+def test_ai_check_with_no_applications_fails():
+    assert score_ai_check([])["results"] == [("applications", "none to check")]
+
+
+def test_ai_check_table_shows_right_answers_per_field_and_in_total():
+    pairs = ten_right_pairs()
+    assert pairs[0][1] is not None
+    pairs[0][1]["audience_size"] = None
+    assert ai_check_table(score_ai_check(pairs)) == [
+        "Field                   Right",
+        "channel_url          10 of 10",
+        "platform             10 of 10",
+        "audience_size         9 of 10",
+        "audience_language    10 of 10",
+        "audience_country     10 of 10",
+        "Total                49 of 50  (98%)",
+    ]
+
+
+def test_ai_journal_lines_count_the_steps_and_name_the_failures():
+    entries = [
+        {"entity_id": "801", "action": "ai_extracted", "error": None},
+        {"entity_id": "802", "action": "ai_failed", "error": "refusal"},
+    ]
+    assert ai_journal_lines(entries, 2) == [
+        "Journal: ai_extracted x1, ai_failed x1",
+        "  inbox #802: refusal",
+    ]
+    assert ai_journal_lines(entries[:1], 3) == [
+        "Journal: ai_extracted x1, ai_failed x0",
+        "  2 without an AI row: the AI step did not run for them",
+    ]
+
+
+def test_ai_check_refuses_to_start_while_the_ai_is_off(conn):
+    conn.row_factory = dict_row
+    with pytest.raises(SystemExit, match="make n8n-setup"):
+        require_ai_enabled(conn)  # no setting at all
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('ai_enabled', 'false')")
+    with pytest.raises(SystemExit, match="ANTHROPIC_API_KEY"):
+        require_ai_enabled(conn)
+    conn.execute("UPDATE app_settings SET value = 'true' WHERE key = 'ai_enabled'")
+    require_ai_enabled(conn)
+
+
+def test_ai_check_compares_links_as_the_database_normalizes_them(conn, add_partner):
+    creator = make_creator(random.Random(5), message_language="en", hot=True)
+    application = render_application(
+        random.Random(5), creator, "discord", datetime.now(timezone.utc), 1
+    )
+    partner_id = add_partner(
+        nickname=creator.nickname,
+        platform=creator.platform,
+        channel_url=creator.channel_url.upper().replace("HTTPS://WWW.", "http://"),
+        audience_size=creator.audience_size,
+        audience_language=creator.audience_language,
+        audience_country=creator.audience_country,
+    )
+    conn.row_factory = dict_row
+    inbox_id = conn.execute(
+        "INSERT INTO partner_inbox (channel, external_id, raw_text, form_fields, "
+        "received_at, status, partner_id) VALUES ('discord', 'd-1', 'hi', '{}', "
+        "now(), 'processed', %s) RETURNING id",
+        (partner_id,),
+    ).fetchone()["id"]
+    [(expected, actual)] = ai_check_pairs(conn, [application], [inbox_id])
+    assert actual is not None
+    assert expected["channel_url"] == actual["channel_url"]
+    assert score_ai_check([(expected, actual)])["mismatches"] == []
+    # An application without a link states no link: the right answer is nothing.
+    no_link = render_application(
+        random.Random(5),
+        creator,
+        "discord",
+        datetime.now(timezone.utc),
+        2,
+        include_link=False,
+    )
+    [(expected, _)] = ai_check_pairs(conn, [no_link], [inbox_id])
+    assert expected["channel_url"] is None
+    # An application that made no partner has nothing to compare.
+    [(_, nothing)] = ai_check_pairs(conn, [application], [inbox_id + 1])
+    assert nothing is None
+
+
+def test_ai_check_command_needs_at_least_three_applications(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        main(["partner-ai-check", "--count", "2"])
+    assert stopped.value.code == 2
+    assert "--count must be at least 3" in capsys.readouterr().err
