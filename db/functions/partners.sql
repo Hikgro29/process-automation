@@ -37,21 +37,30 @@ $$;
 --   'x.com/RavenRO/status/123'                       -> 'x.com/ravenro'
 --   't.me/s/BaronPlays'                              -> 't.me/baronplays'
 -- A link to one video, post or clip gives the key of its channel where its
--- path names one, as above. NULL when there is no link, or the link names no
--- channel: a video alone (youtu.be/..., tiktok.com/t/...), a post or a reel on
--- Instagram, an invite, a page of the site, a bare platform address. A wrong
--- key would merge two different creators; without a key the nickname and the
--- contact still find the creator.
+-- path names one, as above. On t.me, instagram.com, x.com and twitch.tv the
+-- account must look like a username of the site and must not be one of the
+-- paths the site keeps for itself, such as t.me/c/... (a private chat): a key
+-- like t.me/c would be shared by everyone who sends such a link. The shapes and
+-- the reserved paths are below, one block per site.
+-- NULL when there is no link, or the link names no channel or account: a video
+-- alone (youtu.be/..., tiktok.com/t/...), a post or a reel on Instagram, an
+-- invite, a page of the site, a bare platform address. A wrong key would merge
+-- two different creators; without a key the nickname and the contact still
+-- find the creator.
 CREATE OR REPLACE FUNCTION normalize_channel_url(url text) RETURNS text
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
-    v_host  text;
-    v_path  text;
-    v_part  text[];
-    v_first text;  -- the first segment of the path, lowercased; '' when none
+    v_host     text;
+    v_path     text;
+    v_part     text[];
+    v_first    text;    -- the first segment of the path, lowercased; '' when none
+    v_account  text;    -- t.me, instagram.com, x.com, twitch.tv: the account named,
+    v_shape    text;    -- the shape of a username on the site
+    v_reserved text[];  -- and the paths the site keeps for itself
 BEGIN
     SELECT p.host, p.path INTO v_host, v_path FROM url_parts(url) AS p;
     v_first := lower(split_part(v_path, '/', 1));
+    v_account := v_first;
     IF v_host IS NULL THEN
         RETURN NULL;
     ELSIF v_host IN ('youtu.be', 'vm.tiktok.com', 'vt.tiktok.com', 'clips.twitch.tv') THEN
@@ -66,38 +75,56 @@ BEGIN
             WHEN lower(v_part[2]) = 'channel' THEN 'youtube.com/channel/' || v_part[3]
             ELSE 'youtube.com/' || lower(v_part[2] || '/' || v_part[3])
         END;
-    ELSIF v_host = 'twitch.tv' THEN
-        -- The channel name is the first segment; twitch.tv/videos/<id> is a recording.
-        v_part := regexp_match(lower(v_path), '^([^/]+)');
-        RETURN CASE WHEN v_part[1] IS NULL OR v_part[1] = 'videos' THEN NULL
-                    ELSE 'twitch.tv/' || v_part[1] END;
     ELSIF v_host = 'tiktok.com' THEN
         -- tiktok.com/@handle/video/<id> is a video of @handle; t/, embed/,
         -- music/ and the like name no account.
         RETURN CASE WHEN v_first ~ '^@.' THEN 'tiktok.com/' || v_first END;
+    ELSIF v_host = 't.me' THEN
+        -- t.me/<channel>/<post>; t.me/s/<channel> is the channel's web view and
+        -- t.me/boost/<channel> its boost page. Invites (+..., joinchat/), private
+        -- chats (c/...) and sticker packs name nobody.
+        v_shape := '^[a-z][a-z0-9_]{4,31}$';
+        v_reserved := ARRAY['joinchat', 'addstickers', 'addemoji', 'addlist', 'addtheme',
+                            'share', 'proxy', 'socks', 'login', 'setlanguage',
+                            'confirmphone', 'invoice', 'giftcode', 'contact'];
+        IF v_first IN ('s', 'boost') THEN
+            v_account := lower(split_part(v_path, '/', 2));
+        END IF;
     ELSIF v_host = 'instagram.com' THEN
-        -- instagram.com/<account>/..., but a post, a reel or a story names none.
-        RETURN CASE WHEN v_first NOT IN ('', 'p', 'reel', 'reels', 'tv', 'stories', 'explore')
-                    THEN 'instagram.com/' || v_first END;
+        -- instagram.com/<account>/...; stories/<account>/... and _u/<account> name
+        -- it in the second segment. Posts, reels and story highlights
+        -- (stories/highlights/<id>) name nobody.
+        v_shape := '^[a-z0-9._]{1,30}$';
+        v_reserved := ARRAY['p', 'reel', 'reels', 'tv', 'stories', 'highlights', 'explore',
+                            'accounts', 'share', 's', 'direct', 'about', 'developer',
+                            'legal', 'web', 'challenge', 'emails', 'session', 'privacy',
+                            'terms', 'help', 'api', 'oauth'];
+        IF v_first IN ('stories', '_u') THEN
+            v_account := lower(split_part(v_path, '/', 2));
+        END IF;
     ELSIF v_host = 'x.com' THEN
         -- x.com/<account>/status/<id> is a post of <account>; i/, home, search and
         -- the like are pages of the site.
-        RETURN CASE WHEN v_first NOT IN ('', 'i', 'home', 'search', 'hashtag', 'intent',
-                                         'share', 'explore')
-                    THEN 'x.com/' || v_first END;
-    ELSIF v_host = 't.me' THEN
-        -- t.me/<channel>/<post> is a post of <channel>, t.me/s/<channel> its web
-        -- view; joinchat/... and +... are invites, which name no channel.
-        IF v_first = 's' THEN
-            v_first := lower(split_part(v_path, '/', 2));
-        ELSIF v_first = 'joinchat' OR v_first LIKE '+%' THEN
-            RETURN NULL;
-        END IF;
-        RETURN CASE WHEN v_first <> '' THEN 't.me/' || v_first END;
+        v_shape := '^[a-z0-9_]{1,15}$';
+        v_reserved := ARRAY['i', 'home', 'search', 'hashtag', 'intent', 'share', 'explore',
+                            'messages', 'notifications', 'settings', 'compose', 'login',
+                            'logout', 'signup', 'tos', 'privacy', 'about', 'jobs',
+                            'download'];
+    ELSIF v_host = 'twitch.tv' THEN
+        -- twitch.tv/<channel>/...; videos/<id> is a recording, clip/<slug> a clip,
+        -- directory/ and the like are pages of the site.
+        v_shape := '^[a-z0-9_]{4,25}$';
+        v_reserved := ARRAY['videos', 'clip', 'directory', 'search', 'settings', 'downloads',
+                            'jobs', 'turbo', 'subscriptions', 'inventory', 'wallet',
+                            'drops', 'friends', 'messages', 'prime', 'store', 'products',
+                            'team', 'popout', 'moderator', 'broadcast'];
     ELSIF v_path = '' THEN
         RETURN v_host;
+    ELSE
+        RETURN v_host || '/' || lower(v_path);
     END IF;
-    RETURN v_host || '/' || lower(v_path);
+    RETURN CASE WHEN v_account ~ v_shape AND v_account <> ALL (v_reserved)
+                THEN v_host || '/' || v_account END;
 END
 $$;
 

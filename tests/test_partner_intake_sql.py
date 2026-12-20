@@ -104,7 +104,7 @@ VIDEO_LINKS = {
     "https://vt.tiktok.com/ZS123/": None,
     "instagram.com/p/C0d3x": None,
     "instagram.com/reel/abc": None,
-    "https://www.instagram.com/stories/ironwolf/123/": None,
+    "https://www.instagram.com/stories/ironwolf/123/": "instagram.com/ironwolf",
     "instagram.com/IronWolf/": "instagram.com/ironwolf",
     "instagram.com/ironwolf/reels": "instagram.com/ironwolf",
     "x.com/RavenRO/status/123": "x.com/ravenro",
@@ -127,6 +127,45 @@ def test_a_link_to_one_video_names_its_channel_or_none(conn):
     assert keys == VIDEO_LINKS
 
 
+# On t.me, instagram.com, x.com and twitch.tv a path names an account only when
+# it looks like a username there and is not a path the site keeps for itself. A
+# key such as t.me/c would merge every creator who sends a private-chat link.
+SITE_PATHS = {
+    "t.me/c/1234567890/42": None,
+    "t.me/addstickers/SomePack": None,
+    "t.me/addlist/AbCdEf": None,
+    "t.me/boost/BaronPlays": "t.me/baronplays",
+    "t.me/proxy?server=x": None,
+    "t.me/ab": None,  # too short for a Telegram username
+    "t.me/1channel": None,  # a Telegram username starts with a letter
+    "instagram.com/share/AbC": None,
+    "instagram.com/s/AbC": None,
+    "instagram.com/_u/IronWolf": "instagram.com/ironwolf",
+    "instagram.com/stories/IronWolf/123": "instagram.com/ironwolf",
+    "instagram.com/stories/highlights/17912345678901234": None,
+    "instagram.com/reels/xyz": None,
+    "instagram.com/tv/xyz": None,
+    "instagram.com/explore/tags/x": None,
+    "x.com/home": None,
+    "x.com/hashtag/x": None,
+    "x.com/intent/tweet": None,
+    "x.com/share": None,
+    "x.com/explore": None,
+    "x.com/this_name_is_far_too_long": None,
+    "m.twitch.tv/clip/SomeSlug": None,
+    "twitch.tv/directory/game/X": None,
+    "twitch.tv/gearqueen/clip/xyz": "twitch.tv/gearqueen",
+    "twitch.tv/abc": None,  # too short for a Twitch username
+}
+
+
+def test_paths_a_site_keeps_for_itself_name_no_account(conn):
+    keys = {
+        url: one(conn, "SELECT normalize_channel_url(%s)", url) for url in SITE_PATHS
+    }
+    assert keys == SITE_PATHS
+
+
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "partners.md"
 
 
@@ -134,8 +173,15 @@ def test_the_keys_in_the_docs_are_the_keys_the_function_gives(conn):
     # The examples table of the Deduplication section: `link` | `key` or no key.
     text = DOCS.read_text(encoding="utf-8")
     section = text.split("\n## Deduplication\n", 1)[1].split("\n## ", 1)[0]
-    rows = re.findall(r"^ *\| `([^`]+)` \| (?:`([^`]+)`|no key)", section, re.MULTILINE)
-    assert len(rows) >= 6
+    lines = [line.strip() for line in section.splitlines()]
+    start = lines.index("| Written | Key |")
+    table = []
+    for line in lines[start + 2 :]:  # after the header and the |---|---| line
+        if not line.startswith("|"):
+            break
+        table.append(line)
+    rows = re.findall(r"^\| `([^`]+)` \| (?:`([^`]+)`|no key)", "\n".join(table), re.M)
+    assert len(rows) == len(table)  # every row of the table is checked
     for url, key in rows:
         assert one(conn, "SELECT normalize_channel_url(%s)", url) == (key or None), url
 
@@ -603,6 +649,27 @@ def test_a_video_link_finds_its_creator_by_nickname(conn):
     assert (
         partner(conn, channel["partner_id"])["channel_key"] == "youtube.com/@ironwolf"
     )
+
+
+def test_two_private_chat_links_are_two_partners(conn):
+    # t.me/c/<chat>/<post> names a private chat, not an account: no key, so two
+    # creators who each send one stay apart.
+    baron = register_form(
+        conn,
+        nickname="BaronPlays",
+        platform="telegram",
+        channel_url="https://t.me/c/1234567890/42",
+        email="baron.plays@example.com",
+    )
+    raven = register_form(
+        conn,
+        nickname="RavenRO",
+        platform="telegram",
+        channel_url="https://t.me/c/9876543210/7",
+        email="raven.ro@example.com",
+    )
+    assert raven["partner_id"] != baron["partner_id"]
+    assert partner(conn, raven["partner_id"])["channel_key"] is None
 
 
 def test_two_tiktok_videos_of_one_creator_join_by_key(conn):
