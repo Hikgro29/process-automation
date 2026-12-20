@@ -378,14 +378,14 @@ Follow [Run it locally](../README.md#run-it-locally) and set up three outside th
    - Put the spreadsheet's id (the part of its address between `/d/` and `/edit`) into `PARTNERS_SHEET_ID`, and the gid of the `Applications` tab (the number after `gid=`) into `PARTNERS_APPLICATIONS_GID`.
 3. **Optional: a Claude API key** from the Claude Console, in `ANTHROPIC_API_KEY`.
 
-Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created and whether Claude reads free-text applications. Check that the first line names all five:
+Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created and whether Claude reads free-text applications. Check that the `Credentials:` line names all five:
 
 ```
 Credentials: Game database (n8n_app), Partner intake token, Studio bot, Google service account, Claude API key.
 AI extraction: on.
 ```
 
-"Studio bot" is missing when `TELEGRAM_BOT_TOKEN` is empty. "Google service account" is missing when the key file is not where `GOOGLE_SERVICE_ACCOUNT_FILE` points, and `make n8n-setup` does not warn about it. "Claude API key" is always there: without a key it is created empty, and the second line says `AI extraction: off (ANTHROPIC_API_KEY is empty in .env). Free-text applications get the rules' fields and the flag manual_review.`
+"Studio bot" is missing when `TELEGRAM_BOT_TOKEN` is empty. "Google service account" is missing when the key file is not where `GOOGLE_SERVICE_ACCOUNT_FILE` points, and `make n8n-setup` does not warn about it. "Claude API key" is always there: without a key it is created empty, and the line after it says `AI extraction: off (ANTHROPIC_API_KEY is empty in .env). Free-text applications get the rules' fields and the flag manual_review.`
 
 To see the workflows and every run, open http://localhost:5678 and create the owner account (any email: n8n sends none). The first hourly Deadlines run after the deploy may send reminders and escalations to the team group for the partners of the seeded history that are still `new`.
 
