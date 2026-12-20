@@ -1,11 +1,13 @@
-"""Pure helpers of the ops commands: no Docker, no network."""
+"""The ops commands without Docker or network: pure helpers, the rest against fakes."""
 
 import json
 import re
+import subprocess
 import uuid
 
 import pytest
 
+from ops import tunnel
 from ops.env import read_env, set_env_value
 from ops.n8n import (
     WORKFLOW_FILES,
@@ -90,6 +92,103 @@ def test_find_tunnel_url_ignores_service_hosts():
     )
     assert find_tunnel_url(failed) is None
     assert find_tunnel_url("") is None
+
+
+@pytest.mark.parametrize(("exit_code", "ready"), [(0, True), (1, False)])
+def test_tunnel_ready_is_what_cloudflared_says(monkeypatch, exit_code, ready):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, exit_code)
+
+    monkeypatch.setattr(tunnel.subprocess, "run", run)
+    assert tunnel.tunnel_ready() is ready
+    # cloudflared's own check: exit code 0 only with a live connection to Cloudflare.
+    assert commands[0][-5:] == [
+        "cloudflared",
+        "tunnel",
+        "--metrics",
+        tunnel.METRICS,
+        "ready",
+    ]
+
+
+def fake_tunnel(monkeypatch, tmp_path, starts):
+    """sync() against a fake cloudflared container, no Docker.
+
+    starts: (address in the log, connected to Cloudflare) for the first start and
+    for each restart after it.
+    """
+    state = {"start": 0, "calls": [], "env": tmp_path / ".env"}
+    state["env"].write_text("N8N_WEBHOOK_URL=https://old-a-b.trycloudflare.com/\n")
+
+    def compose(*args, capture=False):
+        state["calls"].append(args)
+        if "restart" in args:
+            state["start"] += 1
+        return ""
+
+    monkeypatch.setattr(tunnel, "compose", compose)
+    monkeypatch.setattr(
+        tunnel, "tunnel_log", lambda: f"INF |  {starts[state['start']][0]}  |\n"
+    )
+    monkeypatch.setattr(tunnel, "tunnel_ready", lambda: starts[state["start"]][1])
+    monkeypatch.setattr(tunnel, "wait_for_n8n", lambda: None)
+    monkeypatch.setattr(tunnel, "ENV_PATH", state["env"])
+    monkeypatch.setattr(tunnel, "READY_WAIT_S", 0)
+    monkeypatch.setattr(tunnel.time, "sleep", lambda seconds: None)
+    return state
+
+
+def test_sync_keeps_a_connected_tunnel(monkeypatch, tmp_path, capsys):
+    state = fake_tunnel(
+        monkeypatch, tmp_path, [("https://old-a-b.trycloudflare.com", True)]
+    )
+    tunnel.sync()
+    assert not [call for call in state["calls"] if "restart" in call]
+    assert ("up", "-d", "n8n") not in state["calls"]
+    assert state["env"].read_text() == (
+        "N8N_WEBHOOK_URL=https://old-a-b.trycloudflare.com/\n"
+    )
+    assert "New tunnel address" not in capsys.readouterr().out
+
+
+def test_sync_replaces_a_tunnel_that_cloudflare_dropped(monkeypatch, tmp_path, capsys):
+    # After a long network break Cloudflare forgets a quick tunnel: the container
+    # keeps running with the old address in its log ("Tunnel not found") and never
+    # connects again. A restart gets a new tunnel with a new address.
+    state = fake_tunnel(
+        monkeypatch,
+        tmp_path,
+        [
+            ("https://old-a-b.trycloudflare.com", False),
+            ("https://new-c-d.trycloudflare.com", True),
+        ],
+    )
+    tunnel.sync()
+    assert ("--profile", "tunnel", "restart", "tunnel") in state["calls"]
+    assert state["env"].read_text() == (
+        "N8N_WEBHOOK_URL=https://new-c-d.trycloudflare.com/\n"
+    )
+    assert ("up", "-d", "n8n") in state["calls"]
+    out = capsys.readouterr().out
+    assert "no connection to Cloudflare" in out
+    assert "make n8n-deploy" in out
+
+
+def test_sync_stops_when_the_new_tunnel_does_not_connect(monkeypatch, tmp_path):
+    fake_tunnel(
+        monkeypatch,
+        tmp_path,
+        [
+            ("https://old-a-b.trycloudflare.com", False),
+            ("https://new-c-d.trycloudflare.com", False),
+        ],
+    )
+    with pytest.raises(SystemExit) as stop:
+        tunnel.sync()
+    assert stop.value.code == tunnel.NO_TUNNEL
 
 
 def test_credentials_without_optional_values():

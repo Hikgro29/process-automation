@@ -54,10 +54,12 @@ services:
       - n8n
 
   # Cloudflare quick tunnel: a temporary public https address, no account needed.
+  # --metrics: cloudflared's metrics server, reachable inside this container only.
+  # `make tunnel` asks its readiness check whether the tunnel is still connected.
   tunnel:
     image: cloudflare/cloudflared:2026.12.2
     profiles: [tunnel]
-    command: tunnel --no-autoupdate --url http://webhook-proxy:8080
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:20241 --url http://webhook-proxy:8080
     depends_on:
       - webhook-proxy
 
