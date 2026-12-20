@@ -67,8 +67,10 @@ outside accounts ([how to set them up](docs/partners.md#before-the-first-run)):
    command needs steps 2 and 3 done first. It writes the new address into `.env` and
    restarts n8n. Only the webhook addresses (`/webhook/...`) are opened to the
    internet; everything else stays closed. Run it before `make n8n-deploy`, so that
-   the bot's webhook is registered at the public address. `make down` stops
-   everything, the tunnel included.
+   the bot's webhook is registered at the public address. Without the tunnel the
+   deploy still reports every workflow as published, but the bot gets no messages
+   ([why](docs/partners.md#known-limits)). `make down` stops everything, the tunnel
+   included.
 10. `make n8n-setup` writes the settings and credentials from `.env` into the
     database and n8n; run it again after you change those values. Check its
     `Credentials:` line: it must name all five (Game database, Partner intake token,
