@@ -126,8 +126,14 @@ A creator is one row, however many times and through however many channels they 
    | `https://telegram.me/BaronPlays` | `t.me/baronplays` |
    | `https://twitter.com/RavenRO/` | `x.com/ravenro` |
    | `https://www.youtube.com/watch?v=dQw4w9WgXcQ` | no key: a video, not a channel |
+   | `https://youtu.be/dQw4w9WgXcQ` | no key: a video |
+   | `https://www.tiktok.com/@IronWolf/video/7300000000000000001` | `tiktok.com/@ironwolf` (the video's account) |
+   | `https://x.com/RavenRO/status/1868000000000000000` | `x.com/ravenro` (the post's account) |
+   | `https://t.me/BaronPlays/123` | `t.me/baronplays` (the post's channel) |
+   | `https://www.instagram.com/p/C0d3xYz/` | no key: a post |
+   | `https://t.me/+AbCdEf` | no key: an invite |
 
-   A link that names no channel (a YouTube watch link, a Twitch recording, a bare `tiktok.com`) gets no key: a wrong key would merge two different creators. Short video links such as `youtu.be/…`, TikTok video paths and Instagram posts are not covered yet: today they get a key of their own. The link then matches only the same video, and the search goes on with the nickname and the contact.
+   A link to one video, post or clip gets the key of its channel when its path names one, as with TikTok, X and Telegram above. A link that names no channel gets no key: a YouTube video, a Twitch recording or clip, a TikTok short link, an Instagram post or reel, a Telegram invite, a bare `tiktok.com`. A wrong key would merge two different creators; without a key, the search goes on with the nickname and the contact.
 2. **The nickname on the same platform.** `@Iron Wolf` and `ironwolf` are the same nickname. This works on known platforms only: two creators called "Wolf" on unknown sites stay apart. It also needs one side without a channel key, for example a message without a link: two different channel links are two creators, however alike their names. `youtube.com/@alexgaming` and `youtube.com/@alexplays` stay two partners, even if both sign as "Alex".
 3. **The contact.** An email in any case (`Iron.Wolf@Example.com` is `iron.wolf@example.com`), a Discord user, or a Telegram sender. A Telegram sender is their `@username`, or `tg:<chat number>` when they have none. A display name is free text that anyone can copy, so it is never a key.
 

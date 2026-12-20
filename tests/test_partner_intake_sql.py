@@ -1,7 +1,9 @@
 """Partner intake in SQL: parsing without AI, duplicates, the inbox queue."""
 
+import re
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -88,6 +90,54 @@ def test_channel_links_are_normalised(conn):
     }
     assert keys == CHANNEL_KEYS
     assert one(conn, "SELECT normalize_channel_url(NULL)") is None
+
+
+# A link to one video, post or clip names its channel where its path carries
+# one, and no channel where it does not.
+VIDEO_LINKS = {
+    "youtu.be/dQw4w9WgXcQ": None,
+    "https://youtu.be/dQw4w9WgXcQ?t=42": None,
+    "tiktok.com/@IronWolf/video/123": "tiktok.com/@ironwolf",
+    "tiktok.com/t/ZT123": None,
+    "https://www.tiktok.com/embed/v2/123": None,
+    "vm.tiktok.com/ZM123": None,
+    "https://vt.tiktok.com/ZS123/": None,
+    "instagram.com/p/C0d3x": None,
+    "instagram.com/reel/abc": None,
+    "https://www.instagram.com/stories/ironwolf/123/": None,
+    "instagram.com/IronWolf/": "instagram.com/ironwolf",
+    "instagram.com/ironwolf/reels": "instagram.com/ironwolf",
+    "x.com/RavenRO/status/123": "x.com/ravenro",
+    "https://twitter.com/RavenRO/status/123?s=20": "x.com/ravenro",
+    "x.com/i/web/status/1": None,
+    "https://x.com/search?q=clockwork": None,
+    "t.me/BaronPlays/123": "t.me/baronplays",
+    "t.me/s/BaronPlays": "t.me/baronplays",
+    "t.me/+AbCdEf": None,
+    "t.me/joinchat/AbC": None,
+    "clips.twitch.tv/SomeClip": None,
+    "twitch.tv/gearqueen/clip/xyz": "twitch.tv/gearqueen",
+}
+
+
+def test_a_link_to_one_video_names_its_channel_or_none(conn):
+    keys = {
+        url: one(conn, "SELECT normalize_channel_url(%s)", url) for url in VIDEO_LINKS
+    }
+    assert keys == VIDEO_LINKS
+
+
+DOCS = Path(__file__).resolve().parents[1] / "docs" / "partners.md"
+
+
+def test_the_keys_in_the_docs_are_the_keys_the_function_gives(conn):
+    # The examples table of the Deduplication section: `link` | `key` or no key.
+    text = DOCS.read_text(encoding="utf-8")
+    section = text.split("\n## Deduplication\n", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^ *\| `([^`]+)` \| (?:`([^`]+)`|no key)", section, re.MULTILINE)
+    assert len(rows) >= 6
+    for url, key in rows:
+        assert one(conn, "SELECT normalize_channel_url(%s)", url) == (key or None), url
 
 
 PLATFORMS = {
@@ -510,6 +560,48 @@ def test_a_nickname_merges_when_one_side_has_no_link(conn):
     )
     assert second["partner_id"] == first["partner_id"]
     assert partner(conn, first["partner_id"])["channel_key"] == "twitch.tv/duke"
+
+
+def test_a_video_link_finds_its_creator_by_nickname(conn):
+    # youtu.be names one video, not a channel: no key, so the nickname decides.
+    channel = register_form(
+        conn,
+        nickname="IronWolf",
+        platform="youtube",
+        channel_url="youtube.com/@IronWolf",
+        email="iron.wolf@example.com",
+    )
+    video = register_form(
+        conn,
+        nickname="IronWolf",
+        platform="youtube",
+        channel_url="https://youtu.be/dQw4w9WgXcQ",
+        email="wolf.business@example.com",
+    )
+    assert video["partner_id"] == channel["partner_id"]
+    assert (
+        partner(conn, channel["partner_id"])["channel_key"] == "youtube.com/@ironwolf"
+    )
+
+
+def test_two_tiktok_videos_of_one_creator_join_by_key(conn):
+    # Other nicknames and emails: only the account in the video links joins them.
+    first = register_form(
+        conn,
+        nickname="Knight",
+        platform="tiktok",
+        channel_url="https://www.tiktok.com/@Knight_MD/video/7300000000000000001",
+        email="knight@example.com",
+    )
+    second = register_form(
+        conn,
+        nickname="Knight of Moldova",
+        platform="tiktok",
+        channel_url="tiktok.com/@knight_md/video/7300000000000000002?lang=ro",
+        email="knight.md@example.com",
+    )
+    assert second["partner_id"] == first["partner_id"]
+    assert partner(conn, first["partner_id"])["channel_key"] == "tiktok.com/@knight_md"
 
 
 def test_same_contact_is_one_partner_and_fills_the_gaps(conn):

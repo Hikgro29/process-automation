@@ -33,18 +33,29 @@ $$;
 --   'https://www.YouTube.com/@IronWolf/videos?si=1' -> 'youtube.com/@ironwolf'
 --   'http://m.youtube.com/channel/UCAbC123'          -> 'youtube.com/channel/UCAbC123'
 --   'https://twitch.tv/GearQueen#about'              -> 'twitch.tv/gearqueen'
--- NULL when there is no link, or the link names no channel (a video, a bare
--- platform address): a wrong key would merge two different creators.
+--   'tiktok.com/@IronWolf/video/123'                 -> 'tiktok.com/@ironwolf'
+--   'x.com/RavenRO/status/123'                       -> 'x.com/ravenro'
+--   't.me/s/BaronPlays'                              -> 't.me/baronplays'
+-- A link to one video, post or clip gives the key of its channel where its
+-- path names one, as above. NULL when there is no link, or the link names no
+-- channel: a video alone (youtu.be/..., tiktok.com/t/...), a post or a reel on
+-- Instagram, an invite, a page of the site, a bare platform address. A wrong
+-- key would merge two different creators; without a key the nickname and the
+-- contact still find the creator.
 CREATE OR REPLACE FUNCTION normalize_channel_url(url text) RETURNS text
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
-    v_host text;
-    v_path text;
-    v_part text[];
+    v_host  text;
+    v_path  text;
+    v_part  text[];
+    v_first text;  -- the first segment of the path, lowercased; '' when none
 BEGIN
     SELECT p.host, p.path INTO v_host, v_path FROM url_parts(url) AS p;
+    v_first := lower(split_part(v_path, '/', 1));
     IF v_host IS NULL THEN
         RETURN NULL;
+    ELSIF v_host IN ('youtu.be', 'vm.tiktok.com', 'vt.tiktok.com', 'clips.twitch.tv') THEN
+        RETURN NULL;  -- short links to one video or clip
     ELSIF v_host = 'youtube.com' THEN
         -- Only the part that names the channel; tabs like /videos or /about go.
         -- Channel ids (channel/UC...) are case-sensitive, handles and names are not.
@@ -60,8 +71,29 @@ BEGIN
         v_part := regexp_match(lower(v_path), '^([^/]+)');
         RETURN CASE WHEN v_part[1] IS NULL OR v_part[1] = 'videos' THEN NULL
                     ELSE 'twitch.tv/' || v_part[1] END;
-    ELSIF v_path = '' AND v_host IN ('tiktok.com', 'instagram.com', 't.me', 'x.com', 'youtu.be') THEN
-        RETURN NULL;  -- a bare platform address names the site, not a channel
+    ELSIF v_host = 'tiktok.com' THEN
+        -- tiktok.com/@handle/video/<id> is a video of @handle; t/, embed/,
+        -- music/ and the like name no account.
+        RETURN CASE WHEN v_first ~ '^@.' THEN 'tiktok.com/' || v_first END;
+    ELSIF v_host = 'instagram.com' THEN
+        -- instagram.com/<account>/..., but a post, a reel or a story names none.
+        RETURN CASE WHEN v_first NOT IN ('', 'p', 'reel', 'reels', 'tv', 'stories', 'explore')
+                    THEN 'instagram.com/' || v_first END;
+    ELSIF v_host = 'x.com' THEN
+        -- x.com/<account>/status/<id> is a post of <account>; i/, home, search and
+        -- the like are pages of the site.
+        RETURN CASE WHEN v_first NOT IN ('', 'i', 'home', 'search', 'hashtag', 'intent',
+                                         'share', 'explore')
+                    THEN 'x.com/' || v_first END;
+    ELSIF v_host = 't.me' THEN
+        -- t.me/<channel>/<post> is a post of <channel>, t.me/s/<channel> its web
+        -- view; joinchat/... and +... are invites, which name no channel.
+        IF v_first = 's' THEN
+            v_first := lower(split_part(v_path, '/', 2));
+        ELSIF v_first = 'joinchat' OR v_first LIKE '+%' THEN
+            RETURN NULL;
+        END IF;
+        RETURN CASE WHEN v_first <> '' THEN 't.me/' || v_first END;
     ELSIF v_path = '' THEN
         RETURN v_host;
     END IF;
