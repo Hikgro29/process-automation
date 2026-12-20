@@ -89,6 +89,39 @@ def errors(**changes) -> list[str]:
     return out["error"].split("; ") if out["error"] else []
 
 
+def test_a_valid_body_goes_on_as_it_came():
+    assert check() == {"valid": True, "error": "", **VALID}
+    # form_fields and received_at may be left out
+    out = check(form_fields=None, received_at=None)
+    assert (out["valid"], out["form_fields"], out["received_at"]) == (True, {}, None)
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"channel": "telegram"}, "channel must be form, discord or email"),
+        ({"channel": None}, "channel must be form, discord or email"),
+        ({"external_id": ""}, "external_id must be a non-empty string"),
+        ({"external_id": 42}, "external_id must be a non-empty string"),
+        ({"raw_text": "  \n "}, "raw_text must be a non-empty string"),
+        ({"raw_text": None}, "raw_text must be a non-empty string"),
+        ({"form_fields": ["nickname", "Alex"]}, "form_fields must be an object"),
+        ({"form_fields": "nickname=Alex"}, "form_fields must be an object"),
+    ],
+)
+def test_each_rejection_says_why(changes, error):
+    assert errors(**changes) == [error]
+
+
+def test_an_empty_body_names_every_missing_field():
+    out = run_code(INTAKE["Check application"], items=[{"body": {}}])
+    assert (out["valid"], out["error"]) == (
+        False,
+        "channel must be form, discord or email; "
+        "external_id must be a non-empty string; raw_text must be a non-empty string",
+    )
+
+
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
@@ -283,3 +316,53 @@ def test_a_long_nickname_is_cut_in_the_repeat_note():
             f"Open row: {ROW_LINK}",
         ]
     )
+
+
+def test_html_in_the_fields_is_escaped():
+    # Telegram reads the messages as HTML: a creator's text cannot add markup.
+    hot = compose("Compose hot", Nickname="Tom & <Jerry>", Offer="<b>free</b> & more")
+    assert hot.split("\n")[1].startswith("Tom &amp; &lt;Jerry&gt; · YouTube")
+    assert hot.split("\n")[3] == "Offer: &lt;b&gt;free&lt;/b&gt; &amp; more"
+    repeat = compose("Compose repeat", Nickname="Tom & <Jerry>")
+    assert repeat.startswith("↩️ Tom &amp; &lt;Jerry&gt; wrote again (discord)")
+
+
+# --- Row fields -------------------------------------------------------------
+
+
+def row_fields(row: dict) -> dict:
+    """The row "Upsert row" gets from "Row fields"."""
+    return run_code(PROCESS["Row fields"], items=[{"row": row}])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '=HYPERLINK("https://evil.example.com", "Open")',
+        "+373 69 000 000",
+        "-1 subscriber",
+        "@everyone",
+        "\tTabbed",
+        "\rReturned",
+    ],
+)
+def test_text_sheets_would_take_for_a_formula_gets_an_apostrophe(text):
+    # Sheets shows such text as written and hides the apostrophe.
+    assert row_fields({"Offer": text}) == {"Offer": f"'{text}"}
+
+
+def test_other_text_and_numbers_stay_as_they_are():
+    row = {
+        "Partner ID": 12,
+        "Nickname": "Iron=Wolf",
+        "Channel": "https://www.youtube.com/@IronWolf",
+        "Audience": 120000,
+        "Score": -10,  # a number, not text: it stays a number
+        "Offer": "review = 1 video, + a giveaway",
+        "Flag": "",
+        "Revenue": 14.98,
+        "Original text": "[form · 2026-12-19 10:00] Hi!",
+    }
+    out = row_fields(row)
+    assert out == row
+    assert list(out) == list(row)  # the columns keep their order
