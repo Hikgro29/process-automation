@@ -196,15 +196,17 @@ def build_credentials(
                 },
             }
         )
-    if env.get("ANTHROPIC_API_KEY"):
-        credentials.append(
-            {
-                "id": "ckAnthropicKey01",
-                "name": "Claude API key",
-                "type": "httpHeaderAuth",
-                "data": {"name": "x-api-key", "value": env["ANTHROPIC_API_KEY"]},
-            }
-        )
+    # Always there, empty without a key: n8n refuses to publish a workflow whose
+    # credential does not exist, and Process references this one. Without a key
+    # ai_enabled stays false, so the empty credential is never used.
+    credentials.append(
+        {
+            "id": "ckAnthropicKey01",
+            "name": "Claude API key",
+            "type": "httpHeaderAuth",
+            "data": {"name": "x-api-key", "value": env.get("ANTHROPIC_API_KEY", "")},
+        }
+    )
     return credentials
 
 

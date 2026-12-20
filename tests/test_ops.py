@@ -92,7 +92,7 @@ def test_find_tunnel_url_ignores_service_hosts():
 
 
 def test_credentials_without_optional_values():
-    postgres, token = build_credentials(ENV)
+    postgres, token, claude = build_credentials(ENV)
     assert (postgres["id"], postgres["name"], postgres["type"]) == (
         "ckPostgresGame01",
         "Game database (n8n_app)",
@@ -108,6 +108,14 @@ def test_credentials_without_optional_values():
     }
     assert (token["id"], token["type"]) == ("ckIntakeToken001", "httpHeaderAuth")
     assert token["data"] == {"name": "X-Intake-Token", "value": "intake-secret"}
+    # n8n refuses to publish a workflow whose credential does not exist, so the
+    # Claude credential is always there; without a key it is empty and unused.
+    assert claude == {
+        "id": "ckAnthropicKey01",
+        "name": "Claude API key",
+        "type": "httpHeaderAuth",
+        "data": {"name": "x-api-key", "value": ""},
+    }
 
 
 def test_credentials_appear_when_their_values_exist():
@@ -138,6 +146,7 @@ def test_credentials_appear_when_their_values_exist():
     ] == [
         "ckPostgresGame01",
         "ckIntakeToken001",
+        "ckAnthropicKey01",
     ]
 
 
