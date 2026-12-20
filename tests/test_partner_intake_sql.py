@@ -215,6 +215,34 @@ def test_only_the_known_shapes_of_an_account_link_count(conn):
     assert keys == ACCOUNT_LINKS
 
 
+# On a site the rules do not know, the creator may be named in the query or the
+# fragment, which url_parts drops: a link with ? or # gives no key there.
+OTHER_SITES = {
+    "https://www.facebook.com/profile.php?id=100012345678901": None,
+    "https://m.facebook.com/profile.php?id=100098765432109": None,
+    "https://www.facebook.com/watch/?v=123": None,
+    "https://web.telegram.org/k/#@BaronPlays": None,
+    "https://player.twitch.tv/?channel=gearqueen&parent=example.com": None,
+    "https://ironwolf.example.com/#streams": None,
+    # without ? or #, as before: a bare own site, a page of a site
+    "https://ironwolf.example.com/": "ironwolf.example.com",
+    "https://example.com/ironwolf": "example.com/ironwolf",
+}
+
+
+def test_a_link_to_an_unknown_site_with_a_query_gives_no_key(conn):
+    keys = {
+        url: one(conn, "SELECT normalize_channel_url(%s)", url) for url in OTHER_SITES
+    }
+    assert keys == OTHER_SITES
+    # The named platforms still drop their query: it names no account there.
+    assert one(conn, "SELECT normalize_channel_url(%s)", "youtu.be/x?si=1") is None
+    query = "SELECT normalize_channel_url(%s)"
+    assert one(conn, query, "https://www.instagram.com/ravenro/?igsh=AbC") == (
+        "instagram.com/ravenro"
+    )
+
+
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "partners.md"
 
 
@@ -768,6 +796,25 @@ def test_two_private_chat_links_are_two_partners(conn):
     )
     assert raven["partner_id"] != baron["partner_id"]
     assert partner(conn, raven["partner_id"])["channel_key"] is None
+
+
+def test_two_facebook_profiles_are_two_partners(conn):
+    # facebook.com/profile.php names the account in its query, which the key
+    # cannot keep: no key, and two creators stay apart.
+    first = register_form(
+        conn,
+        nickname="Iron Wolf",
+        channel_url="https://www.facebook.com/profile.php?id=100012345678901",
+        email="iron.wolf@example.com",
+    )
+    second = register_form(
+        conn,
+        nickname="Gear Queen",
+        channel_url="https://www.facebook.com/profile.php?id=100098765432109",
+        email="gear.queen@example.com",
+    )
+    assert second["partner_id"] != first["partner_id"]
+    assert partner(conn, second["partner_id"])["channel_key"] is None
 
 
 def test_two_tiktok_videos_of_one_creator_join_by_key(conn):

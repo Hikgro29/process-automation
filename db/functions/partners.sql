@@ -43,6 +43,8 @@ $$;
 -- must look like a username of the site and must not be a page of the site
 -- (x.com/home). Any other path names no account: a key such as t.me/c
 -- (private chats) would be shared by everyone who sends such a link.
+-- Other sites keep host/path, but only for a link without a query or a
+-- fragment: the part that names the creator may be there.
 -- NULL when there is no link, or the link names no channel or account: a video
 -- alone (youtu.be/..., tiktok.com/t/...), a post or a reel on Instagram, an
 -- invite, a page of the site, a bare platform address. Without a key the
@@ -119,6 +121,10 @@ BEGIN
                          'popout', 'moderator', 'broadcast', 'subs', 'embed', 'p'];
         v_links := ARRAY['^([^/]+)$', '^([^/]+)/(?:videos|clips|about|schedule|collections)$',
                          '^([^/]+)/clip/[^/]+$', '^subs/([^/]+)$'];
+    ELSIF url ~ '[?#]' THEN
+        -- Another site may name the creator in the query or the fragment
+        -- (facebook.com/profile.php?id=...), which url_parts drops: no key.
+        RETURN NULL;
     ELSIF v_path = '' THEN
         RETURN v_host;
     ELSE
