@@ -1,0 +1,285 @@
+"""The Code nodes that check input and compose messages, run by Node.js outside n8n.
+
+Each test takes a node's code from its workflow file, so it tests what ships,
+and runs it with tests/js/run_code_node.js (see tests/test_partner_ai_code.py).
+"""
+
+import json
+import random
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from ops.n8n import WORKFLOWS_DIR
+from simulator.applications import (
+    CHANNELS,
+    build_intake_payload,
+    make_creator,
+    render_application,
+)
+from simulator.demo import EXAMPLES
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("node") is None, reason="Node.js is not installed"
+)
+
+RUNNER = Path(__file__).parent / "js" / "run_code_node.js"
+
+
+def load_nodes(file_name: str) -> dict[str, dict]:
+    workflow = json.loads((WORKFLOWS_DIR / file_name).read_text(encoding="utf-8"))
+    return {node["name"]: node for node in workflow["nodes"]}
+
+
+INTAKE = load_nodes("partners-intake-webhook.json")
+PROCESS = load_nodes("partners-process.json")
+
+
+def run_code(node: dict, items=(), nodes=None) -> dict:
+    """The json of the one item a Code node returns.
+
+    n8n takes a single item or a list of items; both come back as one json.
+    """
+    payload = {
+        "code": node["parameters"]["jsCode"],
+        "input": list(items),
+        "nodes": nodes or {},
+        "execution": {"id": "1"},
+    }
+    result = subprocess.run(
+        ["node", str(RUNNER)],
+        input=json.dumps(payload),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    items = out if isinstance(out, list) else [out]
+    assert len(items) == 1 and list(items[0]) == ["json"], items
+    return items[0]["json"]
+
+
+# --- Check application ------------------------------------------------------
+
+VALID = {
+    "channel": "form",
+    "external_id": "form-20261220183000-1",
+    "raw_text": "Hello! I make strategy videos and want to review the game.",
+    "form_fields": {"nickname": "QuillAndCog", "audience_size": 64000},
+    "received_at": "2026-12-20T18:30:00Z",
+}
+ISO_TIME_ERROR = (
+    "received_at must be an ISO 8601 time with a zone, like 2026-12-20T18:30:00Z"
+)
+
+
+def check(**changes) -> dict:
+    """What "Check application" makes of VALID with some fields changed."""
+    return run_code(INTAKE["Check application"], items=[{"body": {**VALID, **changes}}])
+
+
+def errors(**changes) -> list[str]:
+    out = check(**changes)
+    assert out["valid"] is (out["error"] == "")
+    return out["error"].split("; ") if out["error"] else []
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"raw_text": "x" * 10001}, "raw_text is longer than 10000 characters"),
+        ({"external_id": "x" * 201}, "external_id is longer than 200 characters"),
+        ({"form_fields": {"offer": "x" * 1001}},
+         "form_fields.offer is longer than 1000 characters"),
+        # characters, not UTF-16 units: one emoji counts once
+        ({"raw_text": "😀" * 10001}, "raw_text is longer than 10000 characters"),
+    ],
+)  # fmt: skip
+def test_oversized_fields_are_rejected(changes, error):
+    assert errors(**changes) == [error]
+
+
+def test_fields_at_their_limits_pass():
+    assert errors(raw_text="😀" * 10000) == []  # 20,000 UTF-16 units
+    assert errors(external_id="x" * 200, form_fields={"offer": "x" * 1000}) == []
+    # Only texts have a limit: numbers and booleans pass as they are.
+    assert errors(form_fields={"audience_size": 10**30, "agreed": True}) == []
+
+
+def test_every_oversized_field_is_named():
+    long_fields = {
+        "nickname": "n" * 1001,
+        "offer": "o" * 2000,
+        "email": "a@example.com",
+    }
+    assert errors(raw_text="x" * 20000, form_fields=long_fields) == [
+        "raw_text is longer than 10000 characters",
+        "form_fields.nickname is longer than 1000 characters",
+        "form_fields.offer is longer than 1000 characters",
+    ]
+
+
+GOOD_TIMES = [
+    "2026-12-20T18:30:00Z",
+    "2026-12-20T18:30Z",
+    "2026-12-20T20:30:00+02:00",
+    "2026-12-20T18:30:00.123456+00:00",
+    "2026-12-20T13:30:00-05:00",
+]
+BAD_TIMES = [
+    "2026",
+    "1",
+    "2026-12-20",
+    "2026-12-20T18:30:00",  # no zone: whose 18:30?
+    "2026-12-20 18:30:00Z",
+    "2026-13-01T10:00:00Z",  # the right shape, but no such month
+    "next Friday",
+    "",
+    1797791400,
+]
+
+
+@pytest.mark.parametrize("received_at", BAD_TIMES)
+def test_received_at_must_be_an_iso_time_with_a_zone(received_at):
+    assert errors(received_at=received_at) == [ISO_TIME_ERROR]
+
+
+@pytest.mark.parametrize("received_at", [*GOOD_TIMES, None])
+def test_received_at_may_be_any_iso_time_with_a_zone_or_none(received_at):
+    out = check(received_at=received_at)
+    assert (out["valid"], out["received_at"]) == (True, received_at)
+
+
+def test_postgresql_takes_the_good_times_as_the_same_moments(conn):
+    # The webhook saves received_at with $5::timestamptz: a time the check lets
+    # through and PostgreSQL refuses would end in 500 instead of 400.
+    for received_at in GOOD_TIMES:
+        moment = conn.execute("SELECT %s::timestamptz", (received_at,)).fetchone()[0]
+        assert moment == datetime.fromisoformat(received_at), received_at
+
+
+def test_what_the_simulator_and_the_demos_send_passes():
+    # partner-send sends the examples without a time; the other demos and the
+    # history give the time of the application, in UTC.
+    payloads = [
+        build_intake_payload(channel, "id-1", ex["raw_text"], ex["form_fields"])
+        for channel, ex in EXAMPLES.items()
+    ]
+    rng = random.Random(3)
+    for seq in range(30):
+        received_at = datetime.now(timezone.utc).replace(microsecond=seq % 2 * 123456)
+        creator = make_creator(rng)
+        channel = CHANNELS[seq % len(CHANNELS)]
+        application = render_application(rng, creator, channel, received_at, seq)
+        payloads.append(application.to_payload())
+    for payload in payloads:
+        out = run_code(INTAKE["Check application"], items=[{"body": payload}])
+        assert (out["valid"], out["error"]) == (True, ""), payload
+
+
+# --- Compose hot and Compose repeat ---------------------------------------
+
+SETTINGS = {"s": {"partners_sheet_id": "sheet-1", "partners_applications_gid": "0"}}
+STEAM_WARDEN = {
+    "Partner ID": 614,
+    "Nickname": "SteamWarden",
+    "Platform": "youtube",
+    "Channel": "https://www.youtube.com/@SteamWarden",
+    "Audience": 120000,
+    "Audience language": "ru",
+    "Country": "MD",
+    "Offer": "sponsored integration",
+    "Channels": "form, discord",
+    "Applications": 2,
+    "Score": 60,
+    "Score breakdown": "Big audience +30; Game language +20; Video platform +10",
+    "Category": "hot",
+    "Manager": "Irina Volkova",
+}
+# The row's link as Telegram gets it: the whole text is HTML, so & is &amp;.
+ROW_LINK = "https://docs.google.com/spreadsheets/d/sheet-1/edit#gid=0&amp;range=A614"
+
+
+def compose(name: str, **partner) -> str:
+    """The text a Compose node gives Telegram for the partner's CRM row."""
+    out = run_code(
+        PROCESS[name],
+        items=[{"p": {**STEAM_WARDEN, **partner}}],
+        nodes={
+            "Settings": SETTINGS,
+            "Find row": {"row_number": 614},
+            "Start": {"id": 812, "channel": "discord"},
+        },
+    )
+    assert list(out) == ["text"]
+    return out["text"]
+
+
+def visible_length(text: str) -> int:
+    """The length Telegram counts: after the HTML entities, in UTF-16 units."""
+    for entity, character in (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")):
+        text = text.replace(entity, character)
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_the_hot_alert_lists_the_partner():
+    assert compose("Compose hot") == "\n".join(
+        [
+            "🔥 Hot application · for Irina Volkova",
+            "SteamWarden · YouTube · https://www.youtube.com/@SteamWarden",
+            "Audience: 120,000 · ru · MD",
+            "Offer: sponsored integration",
+            "Score 60: Big audience +30; Game language +20; Video platform +10",
+            f"Open row: {ROW_LINK}",
+        ]
+    )
+
+
+def test_long_values_are_cut_in_the_hot_alert():
+    text = compose(
+        "Compose hot",
+        Nickname="N" * 5000,
+        Channel="https://www.youtube.com/@" + "c" * 60000,
+        Offer="o" * 60000,
+        **{"Score breakdown": "b" * 5000},
+    )
+    channel = ("https://www.youtube.com/@" + "c" * 200)[:200]
+    assert text.split("\n")[1:5] == [
+        f"{'N' * 60}… · YouTube · {channel}…",
+        "Audience: 120,000 · ru · MD",
+        f"Offer: {'o' * 300}…",
+        f"Score 60: {'b' * 500}…",
+    ]
+    assert visible_length(text) < 1300
+
+
+def test_the_hot_alert_stays_short_whatever_the_fields_hold():
+    # Emoji take two UTF-16 units each and are never cut in half; HTML is
+    # escaped after the cut, so no entity is cut either.
+    text = compose(
+        "Compose hot",
+        Nickname="😀" * 5000,
+        Channel="&" * 5000,
+        Offer="<b>" * 5000,
+        **{"Score breakdown": "😀&" * 5000},
+    )
+    lines = text.split("\n")
+    assert lines[1] == f"{'😀' * 60}… · YouTube · {'&amp;' * 200}…"
+    assert lines[3] == f"Offer: {'&lt;b&gt;' * 100}…"
+    assert lines[4] == f"Score 60: {'😀&amp;' * 250}…"
+    assert visible_length(text) < 2000
+
+
+def test_a_long_nickname_is_cut_in_the_repeat_note():
+    assert compose("Compose repeat", Nickname="😀" * 5000) == "\n".join(
+        [
+            f"↩️ {'😀' * 60}… wrote again (discord) · for Irina Volkova",
+            "Applications: 2 · channels: form, discord",
+            f"Open row: {ROW_LINK}",
+        ]
+    )
