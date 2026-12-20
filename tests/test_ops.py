@@ -105,21 +105,22 @@ def test_read_env_gives_empty_strings_and_skips_comments(tmp_path):
     assert read_env(tmp_path / "missing.env") == {}
 
 
-# Lines of a real cloudflared 2026.12.2 log: the container was started twice.
+# Lines in the format of a cloudflared 2026.12.2 log, with made-up addresses:
+# the container was started twice.
 TUNNEL_LOG = """\
 2026-12-19T12:02:21Z INF Requesting new quick Tunnel on trycloudflare.com...
-2026-12-19T12:02:26Z INF |  https://ocean-breaking-opened-hiking.trycloudflare.com    |
+2026-12-19T12:02:26Z INF |  https://amber-lantern-quietly-harbor.trycloudflare.com    |
 2026-12-19T12:03:29Z INF Tunnel server stopped
 2026-12-19T12:03:31Z INF Requesting new quick Tunnel on trycloudflare.com...
 2026-12-19T12:03:36Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
-2026-12-19T12:03:36Z INF |  https://widely-kingston-added-computed.trycloudflare.com  |
+2026-12-19T12:03:36Z INF |  https://copper-gears-winding-clockwork.trycloudflare.com  |
 """
 
 
 def test_find_tunnel_url_takes_the_last_address():
     assert (
         find_tunnel_url(TUNNEL_LOG)
-        == "https://widely-kingston-added-computed.trycloudflare.com"
+        == "https://copper-gears-winding-clockwork.trycloudflare.com"
     )
 
 

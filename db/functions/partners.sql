@@ -267,7 +267,8 @@ DECLARE
     v_contact text;
 BEGIN
     -- A link to a known platform, with or without https://, else any http(s) link.
-    -- The look-behind keeps emails and longer domains out: wolf@x.com, about.me.
+    -- The look-behind keeps emails and longer domains out: an address at x.com
+    -- is no link, nor is the t.me inside about.me.
     -- The look-ahead ends the domain, so x.company, t.messages or
     -- instagram.community give no link.
     v_link := coalesce(
@@ -936,7 +937,7 @@ $$;
 -- another one; the partner code, in upper case. A row is ignored whole when
 -- its partner or status is unknown, or its code belongs to another partner.
 -- When a status first leaves 'new', p_now (the time of the sync) becomes the
--- first response; a parameter, so the history (Task 5) can use past moments.
+-- first response; a parameter, so the partner history can use past moments.
 -- Returns {updated, ignored, first_responses: [{"Partner ID", "First response"}]}.
 CREATE OR REPLACE FUNCTION sync_partner_statuses(p_rows jsonb, p_now timestamptz DEFAULT now())
 RETURNS jsonb
