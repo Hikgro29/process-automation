@@ -411,6 +411,28 @@ LANGUAGE sql AS $$
     SELECT * FROM claimed ORDER BY id
 $$;
 
+-- Renew the claims of a batch before Process works on one of its applications:
+-- claimed_at becomes now for this application and the ones after it. A batch
+-- is processed one application at a time, and Claude alone may wait 3 x 60 s
+-- for one, so a batch can outlast the 10 minutes after which claim_inbox takes
+-- a claim back. A run that dies stops renewing, so its applications are taken
+-- again 10 minutes after the last renewal. Two kinds of rows keep their claim:
+--   lower ids: the batch runs in id order, so they are done. A failed one waits
+--   for the dispatcher, which finds the failed step by its claim time;
+--   claims of another run (another claimed_at): a dead run's applications are
+--   left for claim_inbox to take back.
+-- Returns how many claims were renewed.
+CREATE OR REPLACE FUNCTION renew_inbox_claims(p_inbox_id bigint) RETURNS integer
+LANGUAGE sql AS $$
+    WITH renewed AS (
+        UPDATE partner_inbox SET claimed_at = now()
+        WHERE status = 'processing' AND id >= p_inbox_id
+          AND claimed_at = (SELECT claimed_at FROM partner_inbox WHERE id = p_inbox_id)
+        RETURNING 1
+    )
+    SELECT count(*)::integer FROM renewed
+$$;
+
 -- What register_application() returns.
 CREATE OR REPLACE FUNCTION application_result(p_partner partners, p_is_repeat boolean,
                                               p_already_registered boolean) RETURNS jsonb

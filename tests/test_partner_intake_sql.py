@@ -557,6 +557,76 @@ def test_application_stuck_in_processing_is_claimed_again(conn):
     assert claim(conn) == [(inbox_id, 2)]
 
 
+def set_claim(conn, inbox_id: int, status: str, minutes_ago: int) -> None:
+    conn.execute(
+        "UPDATE partner_inbox SET status = %s, attempts = 1, "
+        "claimed_at = now() - %s * interval '1 minute' WHERE id = %s",
+        (status, minutes_ago, inbox_id),
+    )
+
+
+def claim_ages(conn) -> dict[int, int | None]:
+    """Minutes since each inbox row was claimed, by id: 0 is now, None is never."""
+    rows = conn.execute(
+        "SELECT id, (extract(epoch FROM now() - claimed_at) / 60)::integer "
+        "FROM partner_inbox ORDER BY id"
+    ).fetchall()
+    return {inbox_id: age for inbox_id, age in rows}
+
+
+def test_renewal_keeps_the_rest_of_the_batch_claimed(conn):
+    # One batch, claimed together 9 minutes ago and processed in id order: the
+    # first application is finished, the second failed and waits for the
+    # dispatcher, the third is processed now, the fourth waits for its turn.
+    batch = [add_inbox(conn, "form") for _ in range(4)]
+    finished, failed, current, waiting = batch
+    statuses = ("processed", "processing", "processing", "processing")
+    for inbox_id, status in zip(batch, statuses):
+        set_claim(conn, inbox_id, status, 9)
+    # Outside the batch: a new application, a failed one that waits for its
+    # next attempt, and one that a dead run left in processing.
+    new, retry, dead = [add_inbox(conn, "form") for _ in range(3)]
+    set_claim(conn, retry, "failed", 30)
+    set_claim(conn, dead, "processing", 25)
+    queue = "SELECT id, status, attempts FROM partner_inbox ORDER BY id"
+    before = conn.execute(queue).fetchall()
+    assert one(conn, "SELECT renew_inbox_claims(%s)", current) == 2
+    assert claim_ages(conn) == {
+        finished: 9,
+        failed: 9,  # the dispatcher finds its failed step by this claim time
+        current: 0,
+        waiting: 0,
+        new: None,
+        retry: 30,
+        dead: 25,  # left for claim_inbox to take back
+    }
+    assert conn.execute(queue).fetchall() == before
+
+
+def test_renewal_leaves_a_finished_batch_alone(conn):
+    # A run started again for an application whose batch is over (a past run
+    # retried in the editor): the failed application keeps its claim time,
+    # which counts its pause before the next attempt.
+    batch = [add_inbox(conn, "form") for _ in range(3)]
+    for inbox_id, status in zip(batch, ("processed", "failed", "processed")):
+        set_claim(conn, inbox_id, status, 9)
+    assert one(conn, "SELECT renew_inbox_claims(%s)", batch[0]) == 0
+    assert claim_ages(conn) == dict.fromkeys(batch, 9)
+
+
+def test_renewed_batch_is_not_claimed_again_but_a_dead_run_is(conn):
+    # Claims older than 10 minutes look like a dead run's. The renewal keeps a
+    # slow batch with its run. A claim of another run is not renewed, and
+    # claim_inbox takes it back.
+    slow = [add_inbox(conn, "form") for _ in range(2)]
+    dead = add_inbox(conn, "form")
+    for inbox_id in slow:
+        set_claim(conn, inbox_id, "processing", 11)
+    set_claim(conn, dead, "processing", 25)
+    assert one(conn, "SELECT renew_inbox_claims(%s)", slow[0]) == 2
+    assert claim(conn) == [(dead, 2)]
+
+
 def test_finish_marks_processed_or_failed(conn):
     done, broken = add_inbox(conn, "form"), add_inbox(conn, "form")
     finished = (
@@ -583,6 +653,7 @@ def test_n8n_app_can_run_the_intake(conn):
     inbox_id = add_inbox(conn, "form", form_fields=FORM)
     conn.execute("SET ROLE n8n_app")
     assert claim(conn) == [(inbox_id, 1)]
+    assert one(conn, "SELECT renew_inbox_claims(%s)", inbox_id) == 1
     assert register(conn, inbox_id)["is_repeat"] is False
     conn.execute("SELECT finish_inbox(%s)", (inbox_id,))
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
