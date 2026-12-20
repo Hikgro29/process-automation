@@ -50,7 +50,7 @@ SteamWarden is a YouTube creator with 120,000 subscribers, a Russian-speaking au
    Open row: https://docs.google.com/spreadsheets/d/<sheet id>/edit#gid=0&range=A614
    ```
 
-Each step adds a line to the journal, the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls.
+Each step adds a line to the journal, the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls. Claude adds about 2 seconds to a free-text application.
 
 Then SteamWarden writes again: through Discord, then by email. His Discord message links to `https://www.youtube.com/@SteamWarden/featured`, which gives the same key, so both messages join the same row: `Applications` becomes 3 and `Channels` becomes `form, discord, email`. Irina gets two short notes instead of two new leads:
 
@@ -231,7 +231,7 @@ Free-text applications from Telegram, Discord and email say things like "120k su
 
   Later failures in the same 24 hours send nothing, so a run-out balance or a wrong key gives one message a day, not one per application. A refusal, a cut-off answer, broken JSON or an answer with nothing usable concerns one application: it already gets `manual_review` and sends no alert. The journal keeps `ai_failed` for every failure and `ai_alerted` for the alert. If Telegram does not take the alert, the journal also gets `alert_failed`, and the application goes on as usual.
 - **Without a key** everything else runs. `make n8n-setup` creates an empty "Claude API key" credential, because n8n refuses to publish a workflow whose credential is missing, and sets `ai_enabled` to `false`, so the AI step is skipped; it prints `AI extraction: off`. Free-text applications then get the rules' fields and the flag `manual_review`, and they usually score lower. Take the Discord example of `make demo-partner-send` (RustyLancer, Twitch, 18,000 followers, Romania): on the rules alone it scores 25 (`cold`); with the audience language and country filled in, the same rules give 45 (`warm`).
-- **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the partner's row in the database got, field by field (platform, link, audience size, audience language and country). Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them.
+- **How good is it?** `make demo-partner-ai-check` sends 10 free-text applications whose right answers are known and compares what the partner's row in the database got, field by field (platform, link, audience size, audience language and country). Some leave out the link or the audience, and there the right answer is "nothing". The check passes when the link and the platform are right in every application and the other fields in at least 80% of them. A run on 20 December 2026 got all 50 fields right. Claude answered in 1.6 to 3.5 seconds, with about 1,200 tokens in and 90 to 130 tokens out (the cap is 4,096), so the 10 applications cost about 7 cents at December 2026 prices ($4 and $20 per million input and output tokens).
 
 ## Failures
 
