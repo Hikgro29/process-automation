@@ -141,6 +141,47 @@ def test_every_oversized_field_is_named(errors):
     ]
 
 
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"raw_text": "Hi!\u0000"}, "raw_text must not contain a NUL character"),
+        ({"external_id": "form-\u00001"}, "external_id must not contain a NUL character"),
+        ({"form_fields": {"offer": "a\u0000b"}},
+         "form_fields.offer must not contain a NUL character"),
+        # jsonb refuses a NUL anywhere: in a nested value or in a key too
+        ({"form_fields": {"links": ["a", {"b": "c\u0000"}]}},
+         "form_fields.links must not contain a NUL character"),
+        ({"form_fields": {"links": [{"b\u0000": "c"}]}},
+         "form_fields.links must not contain a NUL character"),
+        ({"form_fields": {"off\u0000er": "a"}},
+         "form_fields.off\u0000er must not contain a NUL character"),
+    ],
+)  # fmt: skip
+def test_a_nul_character_is_rejected(errors, changes, error):
+    assert errors(**changes) == [error]
+
+
+def test_a_nul_character_and_a_size_limit_are_both_named(errors):
+    assert errors(raw_text="x" * 10001 + "\u0000") == [
+        "raw_text is longer than 10000 characters",
+        "raw_text must not contain a NUL character",
+    ]
+    # The six characters \u0000 written out are no NUL character.
+    assert errors(raw_text="a \\u0000 b", form_fields={"offer": "\\u0000"}) == []
+
+
+def test_postgresql_stores_no_nul_character(conn):
+    # Why the check: the inbox row's text or jsonb would refuse it, and the
+    # sender would get 500 instead of 400.
+    with pytest.raises(psycopg.errors.CharacterNotInRepertoire):
+        with conn.transaction():
+            conn.execute("SELECT convert_from('\\x610062'::bytea, 'UTF8')")
+    for fields in ('{"offer": "a\\u0000b"}', '{"links": [{"b": "c\\u0000"}]}'):
+        with pytest.raises(psycopg.errors.UntranslatableCharacter):
+            with conn.transaction():
+                conn.execute("SELECT %s::jsonb", (fields,))
+
+
 GOOD_TIMES = [
     "2026-12-20T18:30:00Z",
     "2026-12-20T18:30Z",
