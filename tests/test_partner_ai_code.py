@@ -93,6 +93,7 @@ def build_request(**start) -> dict:
 def test_the_request_follows_the_api_rules():
     body = build_request()
     assert body["model"] == "claude-opus-5-5"
+    assert body["max_tokens"] == 4096
     assert body["fallbacks"] == "default"
     assert body["output_config"]["effort"] == "low"
     assert body["output_config"]["format"]["type"] == "json_schema"
