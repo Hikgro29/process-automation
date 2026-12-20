@@ -226,7 +226,8 @@ def test_n8n_app_can_run_scoring_routing_and_control(conn, add_partner):
             "Operator": ">=",
             "Value": 1,
             "Points": 5,
-        }
+        },
+        {"Rule": "hot", "Field": "category", "Operator": ">=", "Value": 60},
     ]
     managers = [
         {"Name": "Emily Carter", "Role": "manager", "Languages": "en", "Max": 30}

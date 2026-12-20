@@ -15,6 +15,7 @@ SCORING_RULES = [
     {"Rule": "hot", "Field": "category", "Operator": ">=", "Value": "60", "Points": ""},
     {"Rule": "warm", "Field": "category", "Operator": ">=", "Value": "30", "Points": ""},
 ]  # fmt: skip
+THRESHOLDS = SCORING_RULES[-2:]  # a tab needs them, or scoring is an error
 
 # The "Managers" tab.
 MANAGERS = [
@@ -119,7 +120,7 @@ def test_each_operator(conn, add_partner):
             "Points": 5,
         }
         results[f"{actual} {operator} {value}"] = (
-            score(conn, partner_id, [rule])["score"] == 5
+            score(conn, partner_id, [rule, *THRESHOLDS])["score"] == 5
         )
     assert results == {f"{c[3]} {c[1]} {c[2]}": c[4] for c in OPERATOR_CASES}
 
@@ -206,6 +207,30 @@ def test_broken_rule_is_an_error_that_names_it(conn, add_partner, cells, message
     partner_id = add_partner()  # no audience: a broken rule still fails
     with pytest.raises(psycopg.errors.RaiseException, match=message):
         score(conn, partner_id, [{**rule, **cells}])
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [{}],  # an empty tab, as n8n reads it
+        [],
+        SCORING_RULES[:-2],  # rules, but the threshold rows were deleted
+    ],
+)
+def test_rules_without_category_thresholds_are_an_error(conn, add_partner, rules):
+    # Without thresholds every partner would be cold: no hot alert, no 4-hour
+    # deadline, and nobody would notice.
+    partner_id = add_partner(
+        platform="youtube",
+        audience_size=500000,
+        audience_language="ru",
+        audience_country="MD",
+    )
+    with pytest.raises(
+        psycopg.errors.RaiseException,
+        match='The "Scoring rules" tab has no category thresholds',
+    ):
+        score(conn, partner_id, rules)
 
 
 def test_manager_speaks_the_language_and_has_the_lowest_load(conn, add_partner):

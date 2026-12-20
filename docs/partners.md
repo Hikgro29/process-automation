@@ -155,6 +155,7 @@ A repeat adds the new channel and the original text to the row and fills in fiel
 - The `Score breakdown` column shows the reasons, for example `Big audience +30; Game language +20; Video platform +10`.
 - **The team changes the rules in the sheet, not in n8n:** other points, a new threshold, a new market. The tab is read for every application, so the next one is scored by the new rows. Fields: `audience_size`, `audience_language`, `audience_country`, `platform`, `offer`. Operators: `>=`, `<`, `between`, `=`, `in`, `not_in`, `contains`. The operators `>=`, `<` and `between` work only with `audience_size`; on any other field they raise an error.
 - A broken row (an unknown field or operator, a word where a number should be) stops scoring with an error that names the row, instead of being skipped quietly. The admin gets an alert, and the application is retried after the fix.
+- A tab without category thresholds stops scoring the same way, an empty tab included: without them every creator would be `cold`, and no hot alert would ever go out.
 
 ### Routing
 

@@ -675,7 +675,9 @@ $$;
 -- is empty; an unknown audience also sets the flag 'clarify' (a partner marked
 -- 'manual_review' keeps that mark). Rows with Field 'category' are thresholds:
 -- Rule is the category, Value the minimum score; the highest one reached wins,
--- else 'cold'. Stores and returns {score, breakdown, category, flag}.
+-- else 'cold'. Rules without any threshold are an error: an empty tab comes as
+-- [{}], and every partner would be cold without a word. Stores and returns
+-- {score, breakdown, category, flag}.
 CREATE OR REPLACE FUNCTION score_partner(p_partner_id bigint, p_rules jsonb) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -743,6 +745,10 @@ BEGIN
                                          CASE WHEN v_points >= 0 THEN '+' ELSE '' END, v_points);
         END IF;
     END LOOP;
+    IF cardinality(v_categories) = 0 THEN
+        RAISE EXCEPTION 'The "Scoring rules" tab has no category thresholds '
+            '(rows with Field "category"): every partner would be cold';
+    END IF;
 
     SELECT t.category INTO v_category
     FROM unnest(v_categories, v_minimums) AS t(category, minimum)
