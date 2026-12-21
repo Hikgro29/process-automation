@@ -1,0 +1,309 @@
+{
+  "connections": {
+    "Collect levels": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Missed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Each payment": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Process",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every night at 03:30": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Levels tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect levels",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Missed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log missed",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Each payment",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Levels tab",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPlayersPayChck",
+  "name": "Players · Payment check",
+  "nodes": [
+    {
+      "id": "fdb4cf7b-0227-434d-bf06-ec7fe0839778",
+      "name": "Run now",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "00cf4772-a6f5-48fc-aba9-88d6af902f47",
+      "name": "Every night at 03:30",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "30 3 * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "e5a8fadc-4ed1-412b-8c59-6429e5b5105b",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "c2348aff-18db-4c44-939e-23d8ea446357",
+      "maxTries": 3,
+      "name": "Levels tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "VIP levels"
+        }
+      },
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "d2172792-a9b5-40be-bbf4-2fd702eadfe0",
+      "name": "Collect levels",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "levels"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "00f24810-5ffd-4d28-bd95-58d37e26795c",
+      "maxTries": 3,
+      "name": "Missed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers",
+          "queryReplacement": "={{ [JSON.stringify($json.levels)] }}"
+        },
+        "query": "SELECT coalesce(json_agg(m ORDER BY m.player_id), '[]') AS rows, count(*) AS n\nFROM vip_missed_level_ups($1::jsonb) AS m"
+      },
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "638bca4e-640c-447a-bbad-6106c6c0ddd8",
+      "maxTries": 3,
+      "name": "Log missed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-payment-check', null, String($json.n), 'missed_level_ups', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1100,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "340a174d-986b-4334-a170-e4edf686ebd1",
+      "name": "Each payment",
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      },
+      "position": [
+        1100,
+        100
+      ],
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1
+    },
+    {
+      "id": "ae86ab33-6db9-4d33-a488-f39e36baf9e7",
+      "name": "Process",
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ckPlayersVipLevl"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "payment_id",
+              "id": "payment_id",
+              "removed": false,
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "payment_id": "={{ $json.payment_id }}"
+          }
+        }
+      },
+      "position": [
+        1320,
+        100
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4
+    }
+  ],
+  "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}

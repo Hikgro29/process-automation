@@ -1,0 +1,910 @@
+{
+  "connections": {
+    "Answer": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Changed?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Campaigns tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect campaigns",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Changed?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log level_up",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log no change",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect campaigns": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect levels": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Campaigns tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Level",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Found?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Via webhook?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log unknown",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "From payment check": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Payment id",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Level": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Found?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Levels tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect levels",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log level_up": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "New VIP?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log unknown": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Unknown via webhook?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "New VIP?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Telegram new VIP",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Payment id": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Valid?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Payment webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Payment id",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Levels tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram new VIP": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log new VIP",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Unknown via webhook?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Not found",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Bad request",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Via webhook?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Answer",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Changed?",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPlayersVipLevl",
+  "name": "Players · VIP level",
+  "nodes": [
+    {
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ckGameWebhook001",
+          "name": "Game webhook token"
+        }
+      },
+      "id": "e6cd9ff1-7b21-4cfb-91b8-cbf72dee2d45",
+      "name": "Payment webhook",
+      "parameters": {
+        "authentication": "headerAuth",
+        "httpMethod": "POST",
+        "options": {},
+        "path": "player-payment",
+        "responseMode": "responseNode"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "webhookId": "14f8ffae-3005-45de-92b2-0390802d3479"
+    },
+    {
+      "id": "8b643617-5f63-4419-bcbf-340291afc8df",
+      "name": "From payment check",
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "payment_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "412a6a50-926e-4d14-84f5-9fb8f0d0e4d8",
+      "name": "Payment id",
+      "parameters": {
+        "jsCode": "// One payment per run. The game's webhook brings its request, with\n// {\"payment_id\": N} in the body; the nightly payment check passes payment_id\n// itself. The id goes on exactly as it came: \"Valid?\" checks it.\nconst item = $input.first().json;\nif ('body' in item) {\n  return [{ json: { payment_id: item.body?.payment_id ?? null, via: 'webhook' } }];\n}\nreturn [{ json: { payment_id: item.payment_id ?? null, via: 'check' } }];\n"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "d466fccb-b350-4620-b4dc-fafd49d8d5c9",
+      "name": "Valid?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "90120a54-9019-444d-96c6-1dfe865e9638",
+              "leftValue": "={{ Number.isSafeInteger($json.payment_id) && $json.payment_id > 0 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "ea5af1f4-7020-458f-875f-3918a4e58d94",
+      "name": "Bad request",
+      "parameters": {
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'payment_id must be a positive whole number' } }}"
+      },
+      "position": [
+        660,
+        200
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "0c8baf22-a1f8-44a2-99d9-23bf17b4d97b",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "b3882445-8f5d-45ee-83d5-fe63f6475d68",
+      "maxTries": 3,
+      "name": "Levels tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "VIP levels"
+        }
+      },
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "856236d7-c3e9-48b3-b1f5-38ec9b4d2016",
+      "name": "Collect levels",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "levels"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "7fd0946d-6867-416b-897a-92dc76ccddcb",
+      "maxTries": 3,
+      "name": "Campaigns tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Campaigns"
+        }
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "41022a88-2376-4588-b48e-82809733171c",
+      "name": "Collect campaigns",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "campaigns"
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "8521bf51-2d34-4ae5-a427-d86595827b40",
+      "maxTries": 3,
+      "name": "Settings tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Settings"
+        }
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "8f13bdbc-57b0-4de9-863e-a68d7069e581",
+      "name": "Collect settings",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "settings"
+      },
+      "position": [
+        1980,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "e33f5fda-d0b4-4159-b0e5-a838a443ede0",
+      "maxTries": 3,
+      "name": "Level",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Payment id').first().json.payment_id, JSON.stringify($('Collect levels').first().json.levels), JSON.stringify($('Collect campaigns').first().json.campaigns), JSON.stringify($('Collect settings').first().json.settings)] }}"
+        },
+        "query": "SELECT vip_after_payment($1, $2::jsonb, $3::jsonb, $4::jsonb) AS r"
+      },
+      "position": [
+        2200,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b6ffd34c-2a85-46e8-a475-15c3975b8d86",
+      "name": "Found?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "6c53e7bb-1559-4b18-a2a7-937b34b608b6",
+              "leftValue": "={{ $json.r.found }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2420,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "4d1e0c73-8bea-4ad1-b941-57821c822dd4",
+      "name": "Via webhook?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "0bbd7e19-fb42-414e-8d52-890b188648e6",
+              "leftValue": "={{ $('Payment id').first().json.via }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "webhook"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2640,
+        -100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "6ad86895-69c8-4e96-ae16-911e7cc48228",
+      "name": "Answer",
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "respondWith": "json",
+        "responseBody": "={{ $json.r }}"
+      },
+      "position": [
+        2860,
+        -200
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "id": "f4170e1f-a913-494e-84fb-d5338006e641",
+      "name": "Changed?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "35df2d4a-53d3-4d44-b94a-20e2b8a73912",
+              "leftValue": "={{ $json.r.changed }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        3080,
+        -100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "774e546b-40e5-4261-a9e1-a572255924b8",
+      "maxTries": 3,
+      "name": "Log level_up",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-vip', 'player', String($('Level').first().json.r.player_id), 'level_up', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        3300,
+        -200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "89d8e98e-2c2f-4428-8436-1e582b957c4a",
+      "name": "New VIP?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "2bde37ba-237f-4d4f-9570-a18e9c46d719",
+              "leftValue": "={{ $('Level').first().json.r.new_vip }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        3520,
+        -200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "9ae8b0ac-3da9-4bab-9229-2af66660b230",
+      "maxTries": 3,
+      "name": "Telegram new VIP",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
+        "text": "={{ $('Level').first().json.r.manager_text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}"
+      },
+      "position": [
+        3740,
+        -300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "3dee45be-2469-4cc6-8471-74debaba2c62"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "1c57779d-6b31-40dd-946c-0f0cd30f8b60",
+      "maxTries": 3,
+      "name": "Log new VIP",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-vip', 'player', String($('Level').first().json.r.player_id), 'new_vip_sent', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        3960,
+        -300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "328fbdc6-6df5-42cb-8b8e-fa8264484638",
+      "maxTries": 3,
+      "name": "Log no change",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-vip', 'player', String($('Level').first().json.r.player_id), 'no_level_change', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        3300,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "ea3ecf77-dd32-410f-9cd5-1d3c08475a39",
+      "maxTries": 3,
+      "name": "Log unknown",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-vip', null, null, 'unknown_payment', 'skipped', 'no such payment ' + $('Payment id').first().json.payment_id] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2640,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a59a3a86-e817-4be7-826c-4ece84038c3a",
+      "name": "Unknown via webhook?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "955c7fd1-5fed-4e9a-bcf3-5212dbaa4ca2",
+              "leftValue": "={{ $('Payment id').first().json.via }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "webhook"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2860,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "47b0acfc-d6a7-4ce3-9d7f-2c8e24c1c15d",
+      "name": "Not found",
+      "parameters": {
+        "options": {
+          "responseCode": 404
+        },
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'no such payment' } }}"
+      },
+      "position": [
+        3080,
+        200
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    }
+  ],
+  "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}
