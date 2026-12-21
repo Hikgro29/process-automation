@@ -1,0 +1,5 @@
+Campaign,Enabled,Who,Offer,Days,Goal,Text ru,Text ro,Text en
+comeback_gift,yes,Sleeping non-payers: 14-29 days without playing. Offer: crystals,200,,came back within 7 days,Мы скучаем! Заходите в игру: вас ждут {gift} кристаллов.,Ne e dor de tine! Intră în joc: te așteaptă {gift} de cristale.,We miss you! Come back to the game: {gift} crystals are waiting for you.
+favourite_pack,yes,Payers with no purchase for Days days. Offer: % off their most bought pack,30,60,bought within 7 days,Только для вас: {pack} со скидкой {discount}% до конца недели.,Doar pentru tine: {pack} cu {discount}% reducere până la sfârșitul săptămânii.,Just for you: {pack} at {discount}% off until the end of the week.
+whale_at_risk,yes,"Whales with a high churn risk: a task for the VIP manager, no push",,,,,,
+vip_level_up,yes,Players who reached a new VIP level: the reward is in VIP levels,,,,Поздравляем! Ваш новый VIP-уровень — {level}. Награда: {reward} кристаллов.,Felicitări! Noul tău nivel VIP: {level}. Recompensa: {reward} de cristale.,Congratulations! Your new VIP level is {level}. Your reward: {reward} crystals.

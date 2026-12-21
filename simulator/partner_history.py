@@ -45,7 +45,7 @@ from simulator.applications import (
     random_application,
     render_application,
 )
-from simulator.backfill import positive_int
+from simulator.cli import positive_int
 from simulator.db import ROOT, apply_schema, connect
 from simulator.model import random_moment
 

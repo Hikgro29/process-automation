@@ -1,0 +1,8 @@
+Setting,Value,Meaning
+whale_usd_30d,100,"A whale paid at least this much in 30 days, in $ before the store fee"
+control_share_pct,10,"Share of the chosen players kept as the control group, in %"
+message_gap_days,7,At most one campaign message per player in this many days
+campaign_local_hour,10,Campaigns go out at this hour of the player's local time
+vip_manager,Daria Ceban,Gets the tasks about whales at risk and new VIPs
+studio_head,Mihai Rotaru,Gets the daily campaign results
+vip_contact_days,2,A reminder comes when a new VIP had no contact for this many days

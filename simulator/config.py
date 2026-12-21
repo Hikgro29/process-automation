@@ -132,3 +132,12 @@ NICK_NOUNS = [
     "Hammer",
     "Spring",
 ]
+
+# Stage 3: the simulated effect of the campaigns in the history. Without a push
+# some players reach the goal anyway; with a push more do. The evaluation does
+# not know these numbers: it finds the difference from the control group.
+CAMPAIGN_HISTORY_DAYS = 30
+CAMPAIGN_RESPONSE = {  # chance to reach the goal within 7 days
+    "comeback_gift": {"push": 0.12, "control": 0.05},  # came back
+    "favourite_pack": {"push": 0.10, "control": 0.04},  # bought
+}

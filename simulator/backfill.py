@@ -3,8 +3,10 @@
 Usage: python -m simulator.backfill --reset [--days 90] [--players 13750]
        [--capacity 5000] [--seed 42] [--end-date 2026-12-18]
 
-Only the game history is rebuilt. Partner data, the inbox, the automation log
-and the settings stay as they are.
+The game history is rebuilt, and with it what the Players module computes
+from it (simulator.players_history): VIP levels, and the segments and
+campaigns of the last 30 days. Partner data, the inbox, the automation log and
+the settings stay as they are.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ import argparse
 from datetime import date, datetime, timedelta, timezone
 
 from simulator import config as cfg
+from simulator import players_history
+from simulator.cli import positive_int
 from simulator.db import apply_schema, connect, reset_game_tables, write_history
 from simulator.model import History, generate_history
 
@@ -29,8 +33,9 @@ def run(
     """Generate a history and write it; with reset=True it replaces the old one.
 
     The history is generated before the database is touched. Then one
-    transaction empties the history tables and writes the new history, so a
-    failure at any point leaves the database as it was.
+    transaction empties the history tables, writes the new history and
+    rebuilds the Players data from it, so a failure at any point leaves the
+    database as it was.
     """
     apply_schema(conn)
     # A read in its own short transaction, so the write below starts a new one.
@@ -51,20 +56,8 @@ def run(
         if reset:
             reset_game_tables(conn)
         write_history(conn, history)
+        players_history.run(conn, end_date, seed, days)
     return history
-
-
-def positive_int(text: str) -> int:
-    """argparse type: a whole number of 1 or more."""
-    try:
-        value = int(text)
-    except ValueError:
-        value = 0
-    if value < 1:
-        raise argparse.ArgumentTypeError(
-            f"must be a whole number of 1 or more, got {text!r}"
-        )
-    return value
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -101,12 +94,14 @@ def main(argv: list[str] | None = None) -> None:
             args.capacity,
             reset=args.reset,
         )
+        players = players_history.summarize(conn)
     print(
         f"History {history.start_date} .. {history.end_date}: "
         f"{len(history.players)} players, {len(history.sessions)} sessions, "
         f"{len(history.payments)} payments, {len(history.ad_views)} ad views, "
         f"{len(history.events)} game events, {len(history.kingdoms)} kingdoms"
     )
+    print(players_history.format_summary(players))
 
 
 if __name__ == "__main__":
