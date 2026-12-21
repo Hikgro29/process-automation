@@ -815,3 +815,442 @@ BEGIN
         'tasks', v_tasks);
 END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- VIP levels and the VIP manager's list
+-- ---------------------------------------------------------------------------
+
+-- The "VIP levels" tab (columns Level, Name, "From, $", "Reward, crystals"),
+-- checked and ordered by level. Numbers may come as text: "1 000" and "1,000"
+-- are 1000. A cell the levels cannot work with raises an error that names the
+-- level and the column, and so does a level that needs no more money than the
+-- one below it: a typo such as 50 for 500 would make a $50 payer Platinum.
+CREATE OR REPLACE FUNCTION vip_levels_checked(p_levels jsonb)
+RETURNS TABLE (level integer, name text, from_usd numeric, reward integer)
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    v_row        record;
+    v_where      text;
+    v_levels     integer[] := '{}';
+    v_names      text[] := '{}';
+    v_froms      numeric[] := '{}';
+    v_rewards    integer[] := '{}';
+    v_below      integer;
+    v_below_from numeric;
+BEGIN
+    FOR v_row IN
+        SELECT t.position,
+               btrim(coalesce(t.cells ->> 'Level', '')) AS level_cell,
+               btrim(coalesce(t.cells ->> 'Name', '')) AS name_cell,
+               regexp_replace(coalesce(t.cells ->> 'From, $', ''),
+                              '[[:space:]\u00a0,]', '', 'g') AS from_cell,
+               regexp_replace(coalesce(t.cells ->> 'Reward, crystals', ''),
+                              '[[:space:]\u00a0,]', '', 'g') AS reward_cell
+        FROM jsonb_array_elements(p_levels) WITH ORDINALITY AS t(cells, position)
+    LOOP
+        CONTINUE WHEN v_row.level_cell || v_row.name_cell || v_row.from_cell
+                      || v_row.reward_cell = '';  -- an empty row
+        IF v_row.level_cell !~ '^\d{1,4}$' THEN
+            RAISE EXCEPTION 'VIP levels tab, row %: "Level" is not a whole number', v_row.position;
+        END IF;
+        v_where := 'VIP levels tab, level ' || v_row.level_cell::integer;
+        IF v_row.name_cell = '' THEN
+            RAISE EXCEPTION '%: "Name" is empty', v_where;
+        ELSIF v_row.from_cell !~ '^\d+(\.\d+)?$' THEN
+            RAISE EXCEPTION '%: "From, $" is not a number', v_where;
+        ELSIF v_row.reward_cell !~ '^\d{1,9}$' THEN
+            RAISE EXCEPTION '%: "Reward, crystals" is not a whole number', v_where;
+        ELSIF v_row.level_cell::integer = ANY (v_levels) THEN
+            RAISE EXCEPTION '%: the level is in the tab twice', v_where;
+        END IF;
+        v_levels := v_levels || v_row.level_cell::integer;
+        v_names := v_names || v_row.name_cell;
+        v_froms := v_froms || v_row.from_cell::numeric;
+        v_rewards := v_rewards || v_row.reward_cell::integer;
+    END LOOP;
+    IF cardinality(v_levels) = 0 THEN
+        RAISE EXCEPTION 'VIP levels tab has no levels';
+    END IF;
+
+    FOR level, name, from_usd, reward IN
+        SELECT * FROM unnest(v_levels, v_names, v_froms, v_rewards) ORDER BY 1
+    LOOP
+        IF from_usd <= v_below_from THEN
+            RAISE EXCEPTION 'VIP levels tab, level %: "From, $" must be more than at level %',
+                level, v_below;
+        END IF;
+        v_below := level;
+        v_below_from := from_usd;
+        RETURN NEXT;
+    END LOOP;
+END
+$$;
+
+-- The level a total of successful payments gives: the highest one whose
+-- "From, $" it reaches, 0 below the first.
+CREATE OR REPLACE FUNCTION vip_level_for(p_total numeric, p_levels jsonb) RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(max(l.level), 0)
+    FROM vip_levels_checked(p_levels) AS l
+    WHERE l.from_usd <= p_total
+$$;
+
+-- A level for the texts: '4 Platinum'.
+CREATE OR REPLACE FUNCTION vip_level_name(p_level integer, p_levels jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT l.level || ' ' || l.name FROM vip_levels_checked(p_levels) AS l WHERE l.level = p_level
+$$;
+
+-- The highest level: the players who reach it get the VIP manager.
+CREATE OR REPLACE FUNCTION vip_top_level(p_levels jsonb) RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT max(l.level) FROM vip_levels_checked(p_levels) AS l
+$$;
+
+-- The crystals for a move up: the rewards of every level passed, so a jump
+-- from 0 to 2 pays Bronze and Silver.
+CREATE OR REPLACE FUNCTION vip_reward(p_old_level integer, p_new_level integer, p_levels jsonb)
+RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(sum(l.reward), 0)::integer
+    FROM vip_levels_checked(p_levels) AS l
+    WHERE l.level > p_old_level AND l.level <= p_new_level
+$$;
+
+-- A payment came in: the game's webhook, or the nightly check of missed
+-- level-ups. The level is a function of all the player's successful payments,
+-- so a payment reported twice, or after a later one, changes nothing the
+-- second time. The player row is locked first and read with the lock: two
+-- webhooks of one player run one after the other, and the second one sees the
+-- level the first one wrote.
+-- A level-up writes, in one transaction: the vip_history row with the rewards
+-- of every level passed; the new level; the congratulation in the player's
+-- language when vip_level_up is on (channel none when the player turned pushes
+-- off; the 7-day limit of the campaigns does not apply); and, at the top
+-- level, the VIP manager, who gets manager_text when the player is new to
+-- their list.
+CREATE OR REPLACE FUNCTION vip_after_payment(p_payment_id bigint, p_levels jsonb, p_campaigns jsonb,
+                                             p_settings jsonb, p_at timestamptz DEFAULT now())
+RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_top     integer := vip_top_level(p_levels);  -- a mistake in the tab fails every call
+    v_payment payments;
+    v_player  players;
+    v_total   numeric;
+    v_level   integer;
+    v_name    text;
+    v_reward  integer;
+    v_enabled boolean;
+    v_push    boolean := false;
+    v_new_vip boolean := false;
+    v_manager text;
+    v_text    text;
+BEGIN
+    SELECT * INTO v_payment FROM payments WHERE id = p_payment_id;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('found', false, 'changed', false, 'payment_id', p_payment_id);
+    END IF;
+    SELECT * INTO v_player FROM players WHERE id = v_payment.player_id FOR UPDATE;
+    IF v_payment.status <> 'success' THEN
+        RETURN jsonb_build_object('found', true, 'changed', false, 'player_id', v_player.id,
+                                  'level', v_player.vip_level,
+                                  'reason', 'the payment is ' || v_payment.status);
+    END IF;
+
+    SELECT sum(amount_gross) INTO v_total
+    FROM payments
+    WHERE player_id = v_player.id AND status = 'success';
+    v_level := vip_level_for(v_total, p_levels);
+    IF v_level <= v_player.vip_level THEN  -- levels never go down
+        RETURN jsonb_build_object('found', true, 'changed', false, 'player_id', v_player.id,
+                                  'nickname', v_player.nickname, 'level', v_player.vip_level,
+                                  'total', v_total);
+    END IF;
+
+    v_name := vip_level_name(v_level, p_levels);
+    v_reward := vip_reward(v_player.vip_level, v_level, p_levels);
+    INSERT INTO vip_history (player_id, changed_at, old_level, new_level, reward_crystals)
+    VALUES (v_player.id, p_at, v_player.vip_level, v_level, v_reward);
+    UPDATE players SET vip_level = v_level WHERE id = v_player.id;
+
+    v_enabled := campaign_enabled(p_campaigns, 'vip_level_up');
+    IF v_enabled THEN
+        INSERT INTO player_messages (player_id, campaign, cycle_key, channel, language, body,
+                                     is_control, created_at)
+        VALUES (v_player.id, 'vip_level_up', 'level-' || v_level,
+                CASE WHEN v_player.push_enabled THEN 'push' ELSE 'none' END,
+                v_player.language,
+                campaign_text(p_campaigns, 'vip_level_up', v_player.language,
+                              jsonb_build_object('level', v_name, 'reward', v_reward)),
+                false, p_at)
+        ON CONFLICT (player_id, campaign, cycle_key) DO NOTHING;
+        v_push := FOUND AND v_player.push_enabled;
+    END IF;
+
+    IF v_level >= v_top THEN
+        v_manager := setting_text(p_settings, 'vip_manager');
+        INSERT INTO vip_players (player_id, manager, assigned_at)
+        VALUES (v_player.id, v_manager, p_at)
+        ON CONFLICT (player_id) DO NOTHING;
+        v_new_vip := FOUND;  -- a whale-at-risk task may have put them on the list already
+    END IF;
+    IF v_new_vip THEN
+        v_text := concat_ws(E'\n',
+            format('👑 New VIP · for %s (VIP manager)', v_manager),
+            format('%s · %s · %s reached VIP %s: %s paid in all', v_player.nickname,
+                   v_player.language, v_player.country, v_name, money_text(v_total)),
+            format('Reward: %s crystals', v_reward) || CASE
+                WHEN NOT v_enabled THEN ' (no push: the vip_level_up campaign is off)'
+                WHEN NOT v_player.push_enabled THEN ' (no push: the player turned pushes off)'
+                ELSE format(' and a congratulation push (%s)', v_player.language)
+            END,
+            format('Please say hello within %s.',
+                   count_text(setting_number(p_settings, 'vip_contact_days')::integer, 'day', 'days')),
+            'VIP players: ' || vip_tab_link());  -- NULL until the sheet is set up: no line
+    END IF;
+
+    RETURN jsonb_build_object(
+        'found', true, 'changed', true, 'player_id', v_player.id, 'nickname', v_player.nickname,
+        'old_level', v_player.vip_level, 'new_level', v_level, 'level_name', v_name,
+        'reward', v_reward, 'total', v_total, 'push', v_push, 'new_vip', v_new_vip,
+        'manager_text', v_text);
+END
+$$;
+
+-- The nightly check: players whose level is below what their successful
+-- payments give, because a webhook was lost. n8n passes payment_id, the
+-- player's latest successful payment, to vip_after_payment().
+CREATE OR REPLACE FUNCTION vip_missed_level_ups(p_levels jsonb)
+RETURNS TABLE (player_id bigint, payment_id bigint, level integer, due_level integer)
+LANGUAGE sql STABLE AS $$
+    SELECT p.id, paid.latest, p.vip_level::integer, due.level
+    FROM (SELECT pay.player_id, sum(pay.amount_gross) AS total,
+                 (array_agg(pay.id ORDER BY pay.paid_at DESC, pay.id DESC))[1] AS latest
+          FROM payments AS pay
+          WHERE pay.status = 'success'
+          GROUP BY pay.player_id) AS paid
+    JOIN players AS p ON p.id = paid.player_id
+    CROSS JOIN LATERAL (SELECT vip_level_for(paid.total, p_levels) AS level) AS due
+    WHERE p.vip_level < due.level
+    ORDER BY p.id
+$$;
+
+-- The "VIP players" tab: a row per player on the VIP manager's list, keyed by
+-- the tab's headers in order (json keeps the order, jsonb would not). Money is
+-- successful payments, before the store fee; the 30 days are
+-- [p_at - 30 days, p_at), days of 24 hours whatever the session time zone.
+-- Last contact and Notes are the manager's: vip_sync_contacts() brings them
+-- in. Open task: a whale-at-risk task with no contact on or after its day.
+CREATE OR REPLACE FUNCTION vip_players_rows(p_at timestamptz DEFAULT now()) RETURNS SETOF json
+LANGUAGE sql STABLE AS $$
+    SELECT json_build_object(
+        'Player ID', p.id,
+        'Nickname', p.nickname,
+        'Language', p.language,
+        'Country', p.country,
+        'Level', p.vip_level,
+        'Paid in all, $', paid.in_all,
+        'Paid in 30 days, $', paid.in_30_days,
+        'Last login', coalesce(studio_time(seen.last_login), ''),
+        'Churn risk', coalesce(segment.churn_risk, ''),
+        'Manager', v.manager,
+        'VIP since', to_char(studio_date(v.assigned_at), 'YYYY-MM-DD'),
+        'Last contact', coalesce(to_char(v.last_contact, 'YYYY-MM-DD'), ''),
+        'Notes', v.notes,
+        'Open task', CASE WHEN task.day IS NOT NULL
+                               AND (v.last_contact IS NULL OR v.last_contact < task.day)
+                          THEN 'Whale at risk since ' || to_char(task.day, 'YYYY-MM-DD')
+                          ELSE '' END)
+    FROM vip_players AS v
+    JOIN players AS p ON p.id = v.player_id
+    CROSS JOIN LATERAL (
+        SELECT round(coalesce(sum(pay.amount_gross), 0), 2) AS in_all,
+               round(coalesce(sum(pay.amount_gross) FILTER (
+                   WHERE pay.paid_at >= p_at - 30 * interval '24 hours' AND pay.paid_at < p_at
+               ), 0), 2) AS in_30_days
+        FROM payments AS pay
+        WHERE pay.player_id = v.player_id AND pay.status = 'success'
+    ) AS paid
+    CROSS JOIN LATERAL (
+        SELECT max(s.started_at) AS last_login FROM sessions AS s WHERE s.player_id = v.player_id
+    ) AS seen
+    LEFT JOIN LATERAL (
+        SELECT ps.churn_risk FROM player_segments AS ps
+        WHERE ps.player_id = v.player_id
+        ORDER BY ps.segment_date DESC
+        LIMIT 1
+    ) AS segment ON true
+    CROSS JOIN LATERAL (
+        SELECT max(studio_date(m.created_at)) AS day FROM player_messages AS m
+        WHERE m.player_id = v.player_id AND m.campaign = 'whale_at_risk'
+    ) AS task
+    ORDER BY paid.in_all DESC, p.id
+$$;
+
+-- Bring the VIP manager's edits in the "VIP players" tab into the database:
+--   [{"Player ID": 17, "Nickname": "GoldenCog7", "Last contact": "2026-12-20",
+--     "Notes": "Prefers Telegram", ...}, ...]
+-- A row counts only for a player on the list with the same nickname: after
+-- `make backfill` the ids belong to other players, and the old rows are
+-- ignored. Last contact is empty, 2026-12-20 (a time may follow), 20.12.2026,
+-- or a number: a Sheets serial date, days since 1899-12-30. Anything else, or
+-- a day that does not exist (31.02.2026), is not a date: the row is ignored
+-- whole, so a typo cannot clear a contact. Notes are taken as written.
+-- Returns {updated, ignored}; a row with nothing new is neither.
+CREATE OR REPLACE FUNCTION vip_sync_contacts(p_rows jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_row     jsonb;
+    v_id      bigint;
+    v_cell    text;
+    v_contact date;
+    v_is_date boolean;
+    v_notes   text;
+    v_count   integer;
+    v_updated integer := 0;
+    v_ignored integer := 0;
+BEGIN
+    FOR v_row IN SELECT value FROM jsonb_array_elements(p_rows) LOOP
+        v_id := CASE WHEN btrim(v_row ->> 'Player ID') ~ '^\d{1,18}$'
+                     THEN btrim(v_row ->> 'Player ID')::bigint END;
+        v_cell := btrim(coalesce(v_row ->> 'Last contact', ''));
+        v_contact := NULL;
+        v_is_date := true;
+        BEGIN
+            IF jsonb_typeof(v_row -> 'Last contact') = 'number' THEN
+                v_contact := date '1899-12-30' + floor(v_cell::numeric)::integer;
+            ELSIF v_cell ~ '^\d{4}-\d\d-\d\d([ T]|$)' THEN
+                v_contact := to_date(left(v_cell, 10), 'YYYY-MM-DD');
+            ELSIF v_cell ~ '^\d\d\.\d\d\.\d{4}( |$)' THEN
+                v_contact := to_date(left(v_cell, 10), 'DD.MM.YYYY');
+            ELSE
+                v_is_date := v_cell = '';
+            END IF;
+        EXCEPTION WHEN data_exception THEN  -- 31.02.2026 and the like
+            v_is_date := false;
+        END;
+        v_notes := coalesce(v_row ->> 'Notes', '');
+
+        IF NOT v_is_date OR NOT EXISTS (
+            SELECT 1 FROM vip_players AS v JOIN players AS p ON p.id = v.player_id
+            WHERE v.player_id = v_id AND p.nickname = btrim(coalesce(v_row ->> 'Nickname', ''))
+        ) THEN
+            v_ignored := v_ignored + 1;
+            CONTINUE;
+        END IF;
+        UPDATE vip_players SET last_contact = v_contact, notes = v_notes
+        WHERE player_id = v_id
+          AND (last_contact IS DISTINCT FROM v_contact OR notes <> v_notes);
+        GET DIAGNOSTICS v_count = ROW_COUNT;
+        v_updated := v_updated + v_count;
+    END LOOP;
+    RETURN jsonb_build_object('updated', v_updated, 'ignored', v_ignored);
+END
+$$;
+
+-- New VIPs the manager has not contacted within vip_contact_days days: one
+-- reminder each, mark_vip_reminded() records it. The text goes to the
+-- player's manager on the list, who may not be today's vip_manager. Days are
+-- 24 hours long, whatever the session time zone.
+CREATE OR REPLACE FUNCTION vip_reminders_due(p_at timestamptz, p_settings jsonb)
+RETURNS TABLE (player_id bigint, manager text, text text)
+LANGUAGE sql STABLE AS $$
+    SELECT v.player_id, v.manager,
+           concat_ws(E'\n',
+               format('⏰ VIP reminder · for %s (VIP manager)', v.manager),
+               format('%s (VIP level %s) has had no contact for %s.', p.nickname, p.vip_level,
+                      count_text(floor(extract(epoch FROM p_at - v.assigned_at) / 86400)::bigint,
+                                 'day', 'days')),
+               'VIP players: ' || vip_tab_link())  -- NULL until the sheet is set up: no line
+    FROM vip_players AS v
+    JOIN players AS p ON p.id = v.player_id
+    WHERE v.last_contact IS NULL
+      AND v.reminded_at IS NULL
+      AND v.assigned_at <= p_at - setting_number(p_settings, 'vip_contact_days')::integer
+                                  * interval '24 hours'
+    ORDER BY v.player_id
+$$;
+
+-- Remember that the reminders went out; returns how many were marked. A
+-- second mark changes nothing, so a retried run cannot move the date.
+CREATE OR REPLACE FUNCTION mark_vip_reminded(p_player_ids bigint[], p_at timestamptz DEFAULT now())
+RETURNS integer
+LANGUAGE sql AS $$
+    WITH marked AS (
+        UPDATE vip_players SET reminded_at = p_at
+        WHERE player_id = ANY (p_player_ids) AND reminded_at IS NULL
+        RETURNING 1
+    )
+    SELECT count(*)::integer FROM marked
+$$;
+
+-- `make backfill`: the levels the history's payments give, with no messages
+-- (the players got their rewards back then). For each player below that
+-- level, every successful payment before p_at that lifted the level above the
+-- one reached so far (starting at the stored level) becomes a vip_history row
+-- at its paid_at. Players who reached the top level are on the VIP manager's
+-- list from that payment on; a reminder that would have come before p_at is
+-- taken as sent. A second call adds only new crossings. Returns
+-- {players, level_ups, by_level: {"1": players at level 1 or above, ...},
+-- vip_players}.
+CREATE OR REPLACE FUNCTION vip_backfill(p_levels jsonb, p_settings jsonb, p_at timestamptz)
+RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_manager   text := setting_text(p_settings, 'vip_manager');
+    v_days      interval := setting_number(p_settings, 'vip_contact_days')::integer
+                            * interval '24 hours';
+    v_top       integer := vip_top_level(p_levels);
+    v_players   integer;
+    v_level_ups integer;
+    v_by_level  jsonb;
+BEGIN
+    WITH reached AS (  -- the level after each payment: the running total gives it
+        SELECT r.player_id, r.id, r.paid_at, vip_level_for(r.total, p_levels) AS level
+        FROM (SELECT pay.player_id, pay.id, pay.paid_at,
+                     sum(pay.amount_gross) OVER (PARTITION BY pay.player_id
+                                                 ORDER BY pay.paid_at, pay.id) AS total
+              FROM payments AS pay
+              WHERE pay.status = 'success' AND pay.paid_at < p_at) AS r
+    ), steps AS (  -- and the level before it: the stored one, or what earlier payments gave
+        SELECT x.player_id, x.paid_at, x.level AS new_level,
+               greatest(p.vip_level, lag(x.level, 1, 0) OVER (PARTITION BY x.player_id
+                                                              ORDER BY x.paid_at, x.id)) AS old_level
+        FROM reached AS x
+        JOIN players AS p ON p.id = x.player_id
+    ), written AS (
+        INSERT INTO vip_history (player_id, changed_at, old_level, new_level, reward_crystals)
+        SELECT s.player_id, s.paid_at, s.old_level, s.new_level,
+               vip_reward(s.old_level, s.new_level, p_levels)
+        FROM steps AS s
+        WHERE s.new_level > s.old_level
+        RETURNING player_id, new_level
+    ), raised AS (
+        UPDATE players AS p SET vip_level = w.level
+        FROM (SELECT player_id, max(new_level) AS level FROM written GROUP BY player_id) AS w
+        WHERE p.id = w.player_id
+        RETURNING p.id
+    ), listed AS (
+        INSERT INTO vip_players (player_id, manager, assigned_at, reminded_at)
+        SELECT t.player_id, v_manager, t.assigned_at,
+               CASE WHEN t.assigned_at + v_days <= p_at THEN t.assigned_at + v_days END
+        FROM (SELECT x.player_id, min(x.paid_at) AS assigned_at
+              FROM reached AS x
+              WHERE x.level >= v_top
+              GROUP BY x.player_id) AS t
+        ON CONFLICT (player_id) DO NOTHING
+    )
+    SELECT (SELECT count(*) FROM raised), (SELECT count(*) FROM written)
+    INTO v_players, v_level_ups;
+
+    -- a new statement: it sees the levels written above
+    SELECT jsonb_object_agg(l.level::text, (SELECT count(*) FROM players AS p
+                                            WHERE p.vip_level >= l.level))
+    INTO v_by_level
+    FROM vip_levels_checked(p_levels) AS l;
+    RETURN jsonb_build_object('players', v_players, 'level_ups', v_level_ups,
+                              'by_level', v_by_level,
+                              'vip_players', (SELECT count(*) FROM vip_players));
+END
+$$;
