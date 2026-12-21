@@ -1111,7 +1111,24 @@ DECLARE
     v_count   integer;
     v_updated integer := 0;
     v_ignored integer := 0;
+    v_unknown text;
 BEGIN
+    -- n8n leaves out the keys of empty cells, so a renamed or a new column
+    -- would make every row look empty in "Notes" or "Last contact" and wipe
+    -- the manager's edits. A column the tab does not have stops the sync with
+    -- an error that names it, before the Night clears and rewrites the tab.
+    SELECT k INTO v_unknown
+    FROM jsonb_array_elements(p_rows) AS r, jsonb_object_keys(r) AS k
+    WHERE k NOT IN ('Player ID', 'Nickname', 'Language', 'Country', 'Level',
+                    'Paid in all, $', 'Paid in 30 days, $', 'Last login',
+                    'Churn risk', 'Manager', 'VIP since', 'Last contact',
+                    'Notes', 'Open task',
+                    'row_number')  -- n8n adds the row's number in the sheet
+    LIMIT 1;
+    IF v_unknown IS NOT NULL THEN
+        RAISE EXCEPTION 'VIP players tab: unknown column "%" (rename it back: the columns are fixed)',
+            v_unknown;
+    END IF;
     FOR v_row IN SELECT value FROM jsonb_array_elements(p_rows) LOOP
         v_id := CASE WHEN btrim(v_row ->> 'Player ID') ~ '^\d{1,18}$'
                      THEN btrim(v_row ->> 'Player ID')::bigint END;

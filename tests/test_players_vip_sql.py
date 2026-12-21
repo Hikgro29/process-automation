@@ -554,6 +554,34 @@ def test_a_contact_date_outside_reason_is_ignored(conn, add_player, cell):
     assert one(conn, "SELECT last_contact FROM vip_players") == date(2026, 12, 1)
 
 
+@pytest.mark.parametrize("column", ["Note", "Contacted", "Comment", "col_15"])
+def test_an_unknown_column_stops_the_sync_before_anything_is_lost(
+    conn, add_player, column
+):
+    # n8n leaves out the keys of empty cells, so a renamed "Notes" header would
+    # make every note look empty and wipe them all: the sync refuses instead.
+    golden = add_player(nickname="GoldenCog7")
+    add_vip(conn, golden, NOW - timedelta(days=30), last_contact=date(2026, 12, 1))
+    conn.execute("UPDATE vip_players SET notes = 'Prefers Telegram'")
+    row = {"Player ID": golden, "Nickname": "GoldenCog7", column: "Prefers Telegram"}
+    with pytest.raises(
+        psycopg.errors.RaiseException,
+        match=f'VIP players tab: unknown column "{column}"',
+    ):
+        sync(conn, [row])
+
+
+def test_every_column_of_the_tab_is_known(conn, add_player):
+    golden = add_player(nickname="GoldenCog7")
+    add_vip(conn, golden, NOW - timedelta(days=30))
+    row = {header: "" for header in VIP_TAB_HEADERS}
+    row.update(
+        {"Player ID": golden, "Nickname": "GoldenCog7", "Last contact": "2026-12-20"}
+    )
+    row["row_number"] = 2  # n8n adds the row's number in the sheet
+    assert sync(conn, [row]) == {"updated": 1, "ignored": 0}
+
+
 def test_rows_that_do_not_fit_the_list_are_ignored(conn, add_player):
     golden = add_player(nickname="GoldenCog7")
     brass = add_player(nickname="BrassDuke")
