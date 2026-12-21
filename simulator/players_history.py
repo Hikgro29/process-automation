@@ -3,22 +3,31 @@
 The game history has no VIP levels, segments or campaigns. They are rebuilt
 here, in the transaction that writes the history, through the same SQL
 functions n8n calls, with the tab templates of sheets/players/:
-1. VIP levels from the payments, without messages (vip_backfill);
+1. VIP levels from the payments, without messages (vip_backfill), and the VIP
+   manager's contacts before the first replayed day;
 2. each of the last CAMPAIGN_HISTORY_DAYS days in turn: the Night's segments
    at 03:00 studio time; the hourly campaign runs from 04:00 to 23:00 (every
    game time zone has its campaign hour in between), only those at which some
    player's campaign hour begins: the others would plan nothing; the players'
-   response to the day's campaigns; at 11:00 the VIP manager's reminders,
-   taken as sent;
-3. VIP levels again, for what the response bought; then the evaluation of the
-   weeks that can be measured.
+   response to the day's campaigns; the VIP manager's contacts of the day; at
+   11:00, as Players · Daily results does, her reminders, taken as sent, and
+   the evaluation of the weeks that can be measured;
+3. VIP levels again, for what the response bought, and the VIP manager's
+   contacts with the players those purchases put on her list.
 
 The response is simulated with the chances of CAMPAIGN_RESPONSE in
 simulator/config.py: a player reaches the goal of the campaign at a random
 moment of the 7 days after the message, or not at all. In the generated
-history a player who left never comes back on his own, so the effect the
-evaluation finds comes from this response only. The evaluation does not know
-the chances: it compares the pushes with the control group.
+history a player who left never comes back on his own, so the comeback gift's
+effect comes from this response only; the favourite pack's goal, a purchase,
+is also reached by purchases the history already has. The evaluation does not
+know the chances: it compares the pushes with the control group.
+
+The VIP manager's work is simulated too, and nothing is sent to anyone: she
+contacts a player 1 or 2 days after he needs her (see CONTACTS_SQL). The delay
+is a hash, not a draw of the response, so the campaigns stay the same. A need
+of the history's last day or two has its contact after the history, so a whale
+task of those days is still open in the VIP list.
 
 Each SQL function looks only at what happened before its moment, so the later
 history, already in the database, does not leak into a past day.
@@ -53,7 +62,7 @@ UTC = timezone.utc
 SHEETS_DIR = ROOT / "sheets" / "players"
 NIGHT_HOUR = 3  # Players · Night recalculates the segments, studio time
 CAMPAIGN_HOURS = range(4, 24)  # the hourly runs of Players · Campaigns
-REMINDER_HOUR = 11  # Players · Daily results reminds the VIP manager
+REMINDER_HOUR = 11  # Players · Daily results reminds the VIP manager, judges weeks
 GOAL_WINDOW_S = 7 * 86400  # a message reaches its goal within 7 days or not at all
 
 # When the campaign hour begins in each time zone of the game on a studio
@@ -90,6 +99,34 @@ PAYMENT_SQL = """
 INSERT INTO payments (player_id, paid_at, pack, amount_gross, amount_net, store,
                       transaction_id, status, delivered_at)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+# The VIP manager's contacts in the history. A player needs her on the studio
+# day he joined her list or got a whale task, whichever came later; only the
+# needs before %(before)s count. She contacts him 1 or 2 days later, by a hash
+# of the player and the day (hashtext() may be negative, hence the double
+# modulo). The contacts that fall from %(from)s to %(to)s are written, unless
+# she reached him on or after his need day already: a contact on the day of a
+# whale task counts for it, as in the "Open task" column of vip_players_rows().
+CONTACTS_SQL = """
+WITH need AS (
+    SELECT v.player_id,
+           studio_date(greatest(
+               CASE WHEN v.assigned_at < %(before)s THEN v.assigned_at END,
+               (SELECT max(m.created_at) FROM player_messages AS m
+                WHERE m.player_id = v.player_id AND m.campaign = 'whale_at_risk'
+                  AND m.created_at < %(before)s))) AS day
+    FROM vip_players AS v
+), contact AS (
+    SELECT player_id, day, day + 1 + ((h.n %% 2) + 2) %% 2 AS on_day
+    FROM need,
+         hashtext(player_id::text || ':' || to_char(day, 'YYYY-MM-DD')) AS h (n)
+    WHERE day IS NOT NULL
+)
+UPDATE vip_players AS v SET last_contact = c.on_day
+FROM contact AS c
+WHERE v.player_id = c.player_id
+  AND c.on_day BETWEEN %(from)s AND %(to)s
+  AND (v.last_contact IS NULL OR v.last_contact < c.day)
 """
 # Players · Daily results sends these reminders at 11:00; in the history they
 # went out.
@@ -226,11 +263,22 @@ def run(conn, end_date: date, seed: int, history_days: int = cfg.HISTORY_DAYS) -
     campaigns = Jsonb(load_tab("campaigns"))
     levels = Jsonb(load_tab("vip_levels"))
     end = datetime.combine(end_date + timedelta(days=1), time(0), UTC)
+    days = min(cfg.CAMPAIGN_HISTORY_DAYS, history_days)
+    first = end_date - timedelta(days=days - 1)  # the first replayed day
     conn.execute("SELECT vip_backfill(%s, %s, %s)", (levels, settings, end))
+    # the VIP manager's contacts before the first replayed day: she worked
+    # before the campaigns began
+    conn.execute(
+        CONTACTS_SQL,
+        {
+            "before": studio_moment(first, 0),
+            "from": date.min,
+            "to": first - timedelta(days=1),
+        },
+    )
     discount = conn.execute(DISCOUNT_SQL, {"campaigns": campaigns}).fetchone()[0]
     used_ids = {row[0] for row in conn.execute("SELECT transaction_id FROM payments")}
 
-    days = min(cfg.CAMPAIGN_HISTORY_DAYS, history_days)
     for offset in range(days - 1, -1, -1):
         day = end_date - timedelta(days=offset)
         # the Night
@@ -262,14 +310,20 @@ def run(conn, end_date: date, seed: int, history_days: int = cfg.HISTORY_DAYS) -
         with conn.cursor() as cur:
             cur.executemany(SESSION_SQL, [astuple(s) for s in sessions])
             cur.executemany(PAYMENT_SQL, [astuple(p) for p in payments])
-        # the reminders of 11:00
+        # the VIP manager's contacts of the day: before 11:00, so a player she
+        # reached gets no reminder
         conn.execute(
-            REMINDERS_SQL,
-            {"at": studio_moment(day, REMINDER_HOUR), "settings": settings},
+            CONTACTS_SQL, {"before": studio_moment(day, 0), "from": day, "to": day}
         )
+        # 11:00: Daily results reminds her and judges the weeks that matured
+        daily_results = studio_moment(day, REMINDER_HOUR)
+        conn.execute(REMINDERS_SQL, {"at": daily_results, "settings": settings})
+        conn.execute("SELECT evaluate_campaigns(%s)", (daily_results,))
 
     conn.execute("SELECT vip_backfill(%s, %s, %s)", (levels, settings, end))
-    conn.execute("SELECT evaluate_campaigns(%s)", (end,))
+    # the contacts with the players the response's purchases put on the list:
+    # they joined it after their day was replayed
+    conn.execute(CONTACTS_SQL, {"before": end, "from": first, "to": end_date})
     return summarize(conn)
 
 
