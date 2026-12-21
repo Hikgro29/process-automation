@@ -72,6 +72,28 @@ def test_reset_keeps_module_data(conn):
         assert count(conn, table) == 1
 
 
+def test_reset_rebuilds_the_players_tables(conn):
+    run(conn, **SMALL)
+    player_id = conn.execute("SELECT min(id) FROM players").fetchone()[0]
+    conn.execute(
+        "INSERT INTO vip_players (player_id, manager, assigned_at) "
+        "VALUES (%s, 'Old Manager', now())",
+        (player_id,),
+    )
+    conn.execute(
+        "INSERT INTO campaign_results (campaign, week_start, goal, sent, control, "
+        "sent_reached, control_reached, evaluated_at) "
+        "VALUES ('old_campaign', '2026-12-07', 'came_back', 10, 1, 1, 0, now())"
+    )
+    conn.commit()
+    run(conn, **SMALL, reset=True)
+    old_rows = conn.execute(
+        "SELECT (SELECT count(*) FROM vip_players WHERE manager = 'Old Manager') "
+        "+ (SELECT count(*) FROM campaign_results WHERE campaign = 'old_campaign')"
+    ).fetchone()[0]
+    assert old_rows == 0
+
+
 def test_failed_generation_keeps_the_old_history(conn, monkeypatch):
     history = run(conn, **SMALL)
 

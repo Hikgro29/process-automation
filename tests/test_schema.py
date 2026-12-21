@@ -13,6 +13,8 @@ EXPECTED_TABLES = {
     "player_segments",
     "vip_history",
     "player_messages",
+    "vip_players",
+    "campaign_results",
     "partner_inbox",
     "store_reviews",
     "automation_log",
