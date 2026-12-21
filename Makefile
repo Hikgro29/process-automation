@@ -1,4 +1,4 @@
-.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel demo-partner-stream demo-partner-digest demo-partner-outage demo-partner-ai-check
+.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel demo-partner-stream demo-partner-digest demo-partner-outage demo-partner-ai-check live
 
 up: ; docker compose up -d
 down: ; docker compose --profile tunnel down
@@ -7,6 +7,7 @@ venv: ; python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
 test: ; .venv/bin/pytest -q
 migrate: ; .venv/bin/python -m simulator.migrate
 backfill: ; .venv/bin/python -m simulator.backfill --reset
+live: ; .venv/bin/python -m simulator.live $(if $(SPEED),--speed $(SPEED))
 partners-history: ; .venv/bin/python -m simulator.partner_history
 partners-csv: ; .venv/bin/python -m simulator.partner_history --csv build/partners/applications.csv
 stats: ; .venv/bin/python -m simulator.stats

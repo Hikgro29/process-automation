@@ -141,3 +141,8 @@ CAMPAIGN_RESPONSE = {  # chance to reach the goal within 7 days
     "comeback_gift": {"push": 0.12, "control": 0.05},  # came back
     "favourite_pack": {"push": 0.10, "control": 0.04},  # bought
 }
+
+# Live mode (make live): the players who played in the last LIVE_RECENT_DAYS days
+# keep playing at their usual rate, LIVE_SPEED times faster.
+LIVE_SPEED = 20
+LIVE_RECENT_DAYS = 7
