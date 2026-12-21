@@ -582,6 +582,23 @@ def test_every_column_of_the_tab_is_known(conn, add_player):
     assert sync(conn, [row]) == {"updated": 1, "ignored": 0}
 
 
+@pytest.mark.parametrize("cell", ["12/21/2026", "today", 20122026])
+def test_a_bad_contact_date_keeps_the_note_and_the_old_date(conn, add_player, cell):
+    # The manager's note survives a date the sync cannot read; the old date
+    # stays and comes back into the tab, so she sees hers was not taken.
+    golden = add_player(nickname="GoldenCog7")
+    add_vip(conn, golden, NOW - timedelta(days=30), last_contact=date(2026, 12, 1))
+    row = {
+        "Player ID": golden,
+        "Nickname": "GoldenCog7",
+        "Last contact": cell,
+        "Notes": "Called, promised a gift",
+    }
+    assert sync(conn, [row]) == {"updated": 1, "ignored": 1}
+    stored = conn.execute("SELECT last_contact, notes FROM vip_players").fetchone()
+    assert stored == (date(2026, 12, 1), "Called, promised a gift")
+
+
 def test_rows_that_do_not_fit_the_list_are_ignored(conn, add_player):
     golden = add_player(nickname="GoldenCog7")
     brass = add_player(nickname="BrassDuke")

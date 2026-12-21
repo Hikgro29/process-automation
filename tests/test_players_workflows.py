@@ -880,20 +880,14 @@ def test_sync_contacts_takes_in_the_managers_edits(
             "Last contact": 46377,
             "Notes": "Called, all good",
         },
-        # As the last Night wrote it: nothing new.
+        # A typo in the date: the date is ignored (the journal shows it), the
+        # old one stays, and the note of the same row is still taken.
         {
             "row_number": 3,
             "Player ID": brass,
             "Nickname": "BrassDuke",
-            "Last contact": "2026-12-19",
-            "Notes": "Prefers Telegram",
-        },
-        # A typo: the row is ignored and the journal shows it.
-        {
-            "Player ID": brass,
-            "Nickname": "BrassDuke",
             "Last contact": "yesterday",
-            "Notes": "",
+            "Notes": "Prefers Telegram",
         },
         {"Player ID": "", "Nickname": "", "Last contact": "", "Notes": ""},
     ]

@@ -1096,9 +1096,12 @@ $$;
 -- ignored. Last contact is empty, 2026-12-20 (a time may follow), 20.12.2026,
 -- or a number: a Sheets serial date, days since 1899-12-30. Anything else, a
 -- day that does not exist (31.02.2026), or a day before 2000 or after 2099,
--- is not a date: the row is ignored whole, so a typo cannot clear or fake a
--- contact. Notes are taken as written.
--- Returns {updated, ignored}; a row with nothing new is neither.
+-- is not a date: the date is ignored, so a typo cannot clear or fake a
+-- contact, and the old date comes back into the tab. Notes are taken as
+-- written, also from a row whose date is ignored.
+-- Returns {updated, ignored}: rows whose values changed, and rows or dates
+-- that could not be taken (a row with a bad date and a new note is both).
+-- A row with nothing new is neither.
 CREATE OR REPLACE FUNCTION vip_sync_contacts(p_rows jsonb) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -1155,16 +1158,24 @@ BEGIN
         END IF;
         v_notes := coalesce(v_row ->> 'Notes', '');
 
-        IF NOT v_is_date OR NOT EXISTS (
+        IF NOT EXISTS (
             SELECT 1 FROM vip_players AS v JOIN players AS p ON p.id = v.player_id
             WHERE v.player_id = v_id AND p.nickname = btrim(coalesce(v_row ->> 'Nickname', ''))
         ) THEN
             v_ignored := v_ignored + 1;
             CONTINUE;
         END IF;
-        UPDATE vip_players SET last_contact = v_contact, notes = v_notes
-        WHERE player_id = v_id
-          AND (last_contact IS DISTINCT FROM v_contact OR notes <> v_notes);
+        IF v_is_date THEN
+            UPDATE vip_players SET last_contact = v_contact, notes = v_notes
+            WHERE player_id = v_id
+              AND (last_contact IS DISTINCT FROM v_contact OR notes <> v_notes);
+        ELSE
+            -- The date is not taken (the old one stays and comes back into the
+            -- tab), but the manager's note in the same row is.
+            v_ignored := v_ignored + 1;
+            UPDATE vip_players SET notes = v_notes
+            WHERE player_id = v_id AND notes <> v_notes;
+        END IF;
         GET DIAGNOSTICS v_count = ROW_COUNT;
         v_updated := v_updated + v_count;
     END LOOP;
