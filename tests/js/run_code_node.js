@@ -5,7 +5,9 @@
 // input: the json of each input item. nodes: the json of the first item of each
 // earlier node. Prints what the code returns, as JSON.
 // It gives the code only what our Code nodes use: $input.first(), $input.all(),
-// $('Name').first(), $('Name').item, $json and $execution.id.
+// $('Name').first(), $('Name').item, $('Name').isExecuted, $json and
+// $execution.id. A node missing from "nodes" has not run in this execution: as
+// in n8n, its isExecuted is false and reading its data throws.
 'use strict';
 
 const fs = require('fs');
@@ -18,11 +20,21 @@ async function main() {
   const nodes = payload.nodes || {};
   const $input = { first: () => items[0], all: () => items };
   const $ = (name) => {
-    if (!(name in nodes)) {
-      throw new Error(`No data for node "${name}"`);
-    }
+    const isExecuted = name in nodes;
     const item = { json: nodes[name] };
-    return { first: () => item, item };
+    const data = () => {
+      if (!isExecuted) {
+        throw new Error(`No data for node "${name}"`);
+      }
+      return item;
+    };
+    return {
+      isExecuted,
+      first: data,
+      get item() {
+        return data();
+      },
+    };
   };
   const $execution = { id: (payload.execution || {}).id };
   const code = new AsyncFunction('$input', '$', '$json', '$execution', payload.code);

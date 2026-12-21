@@ -1,0 +1,612 @@
+{
+  "connections": {
+    "Campaigns tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect campaigns",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect campaigns": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Plan",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Campaigns tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every hour": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Hourly",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Hourly": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log task sent": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "One at a time": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Telegram task",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pause": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "One at a time",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Plan": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Ready?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Ready?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log planned",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Whale tasks",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log waiting",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Now",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram task": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log task sent",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Whale tasks": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "One at a time",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPlayersCampgns",
+  "name": "Players · Campaigns",
+  "nodes": [
+    {
+      "id": "31346b66-571b-4be9-aeb6-8e4eaecb39b0",
+      "name": "Run now",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "ce2f5506-472f-497f-9fef-70c057697c4c",
+      "name": "Every hour",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "0 * * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "id": "82b54c8d-43b0-47d3-b814-36049bb76cf6",
+      "name": "Now",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8dc9c9d5-63a0-4e2d-999c-c15f58fba1e9",
+              "name": "run_now",
+              "type": "boolean",
+              "value": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        -100
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5
+    },
+    {
+      "id": "0412e38c-24a9-4315-a358-625bea47ded1",
+      "name": "Hourly",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "435402bd-d1df-407c-8756-bc80ac307ca1",
+              "name": "run_now",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        100
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "2b020d32-bc9f-442e-838f-3b4810f20440",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "9840069d-50dc-4ca3-b6d9-4b320035d8e4",
+      "maxTries": 3,
+      "name": "Settings tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Settings"
+        }
+      },
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "c01ff8fe-8e25-4b1b-ad37-05e72f1593ee",
+      "name": "Collect settings",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "settings"
+      },
+      "position": [
+        880,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "25accdf1-e510-4f87-bc69-0921d1cc8c99",
+      "maxTries": 3,
+      "name": "Campaigns tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Campaigns"
+        }
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "d90315b7-d54d-4c7a-810e-2fc6da1d0f93",
+      "name": "Collect campaigns",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "campaigns"
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "6f917a41-8d49-46ee-a320-f0822e90797a",
+      "maxTries": 3,
+      "name": "Plan",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [$('Now').isExecuted ? $('Now').first().json.run_now : $('Hourly').first().json.run_now, JSON.stringify($('Collect settings').first().json.settings), JSON.stringify($('Collect campaigns').first().json.campaigns)] }}"
+        },
+        "query": "SELECT plan_campaigns(now(), $1, $2::jsonb, $3::jsonb) AS p"
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "254ce24f-d526-4640-9856-9adff1533792",
+      "name": "Ready?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "d2a1905e-563e-40c7-9eae-de9da307836a",
+              "leftValue": "={{ $json.p.ready }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "bb4434e8-ba57-4877-ba2f-ad40af3c5cdc",
+      "maxTries": 3,
+      "name": "Log planned",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-campaigns', null, $json.p.day, 'campaigns_planned', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1980,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "1f0283dc-aa4b-49e1-a27a-bd87baed90c5",
+      "name": "Whale tasks",
+      "parameters": {
+        "fieldToSplitOut": "p.whale_tasks",
+        "options": {}
+      },
+      "position": [
+        1980,
+        100
+      ],
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "ef6d1b93-fbd1-420f-8f72-64bc9ac9be61",
+      "maxTries": 3,
+      "name": "Log waiting",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-campaigns', null, $json.p.day, 'campaigns_waiting', 'skipped', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1980,
+        300
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "d9e22dba-adfb-47c4-beea-0420caf712a4",
+      "name": "One at a time",
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        2200,
+        100
+      ],
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "c1d520f6-4d54-4f18-85c1-f243cfbce42d",
+      "maxTries": 3,
+      "name": "Telegram task",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_team_chat_id }}",
+        "text": "={{ $json.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}"
+      },
+      "position": [
+        2420,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "bba10059-2c1b-4191-bcf3-76cc953370f0"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "3c09db61-6342-455b-b5b9-1c0770e824d1",
+      "maxTries": 3,
+      "name": "Log task sent",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-campaigns', 'player', String($('One at a time').item.json.player_id), 'whale_task_sent', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2640,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "922a7208-9db3-4dc2-a964-ad7d8834f185",
+      "name": "Pause",
+      "parameters": {
+        "amount": 1,
+        "resume": "timeInterval",
+        "unit": "seconds"
+      },
+      "position": [
+        2860,
+        200
+      ],
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.3,
+      "webhookId": "953d4db9-1415-4e63-9b07-7b18d3fae947"
+    }
+  ],
+  "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}

@@ -4,7 +4,9 @@
 reports the payment to its webhook, and the nightly "Players · Payment check"
 hands it the payments whose report was lost. "Players · Night" recalculates
 the segments of the day, takes in the VIP manager's edits of the "VIP players"
-tab and writes the tab anew from the database. Each test reads the workflow
+tab and writes the tab anew from the database. "Players · Campaigns" plans,
+every hour, the campaigns of the players whose campaign hour has come, and sends
+the VIP manager a task about each whale at risk. Each test reads the workflow
 files, so it checks what ships: the settings, the retries, the Telegram
 escaping, no ids or keys in the files, the JavaScript of the nodes under
 Node.js (the run_js fixtures of tests/conftest.py) and the query of every
@@ -30,13 +32,16 @@ WORKFLOWS = {
     "players-vip.json": load("players-vip.json"),
     "players-payment-check.json": load("players-payment-check.json"),
     "players-night.json": load("players-night.json"),
+    "players-campaigns.json": load("players-campaigns.json"),
 }
 VIP = WORKFLOWS["players-vip.json"]
 CHECK = WORKFLOWS["players-payment-check.json"]
 NIGHT = WORKFLOWS["players-night.json"]
+CAMPAIGNS = WORKFLOWS["players-campaigns.json"]
 VIP_NODES = {node["name"]: node for node in VIP["nodes"]}
 CHECK_NODES = {node["name"]: node for node in CHECK["nodes"]}
 NIGHT_NODES = {node["name"]: node for node in NIGHT["nodes"]}
+CAMPAIGN_NODES = {node["name"]: node for node in CAMPAIGNS["nodes"]}
 
 SHEETS = "n8n-nodes-base.googleSheets"
 RETRIED = {
@@ -212,7 +217,9 @@ def test_no_sheet_id_chat_id_or_key_in_the_file(file_name):
 
 
 @pytest.mark.parametrize(
-    "nodes", [VIP_NODES, CHECK_NODES, NIGHT_NODES], ids=["vip", "check", "night"]
+    "nodes",
+    [VIP_NODES, CHECK_NODES, NIGHT_NODES, CAMPAIGN_NODES],
+    ids=["vip", "check", "night", "campaigns"],
 )
 def test_settings_come_from_app_settings(conn, run_node, nodes):
     conn.execute(
@@ -995,3 +1002,297 @@ def test_each_step_of_the_night_goes_into_the_journal(conn, run_node, query_para
     ]  # fmt: skip
     # "Write VIP tab" passes each row on: the journal row is written once.
     assert NIGHT_NODES["Log tab written"]["executeOnce"] is True
+
+
+# --- Players · Campaigns ------------------------------------------------------
+
+NO_CAMPAIGNS = {
+    "comeback_gift": {"push": 0, "control": 0},
+    "favourite_pack": {"push": 0, "control": 0},
+    "whale_at_risk": {"tasks": 0},
+}
+COMEBACK_GIFT_RO = "Ne e dor de tine! Intră în joc: te așteaptă 200 de cristale."
+
+
+def setting(rows: list[dict], name: str) -> dict:
+    """A row of the "Settings" tab, to change it in the test's copy."""
+    return next(row for row in rows if row["Setting"] == name)
+
+
+def run_now_of(entry: str) -> bool:
+    """The run_now that an entry of the workflow sets: "Hourly" or "Now"."""
+    [assignment] = CAMPAIGN_NODES[entry]["parameters"]["assignments"]["assignments"]
+    return assignment["value"]
+
+
+def written(conn) -> list[tuple]:
+    """The campaign messages in the database: player, campaign, channel, text."""
+    return conn.execute(
+        "SELECT player_id, campaign, channel, body FROM player_messages ORDER BY id"
+    ).fetchall()
+
+
+@pytest.fixture
+def plan(run_node, query_parameters, player_settings, campaign_rows):
+    """What Plan gives in a run that came in through "Hourly" or "Now".
+
+    The query takes now(), the moment of the test's transaction. A test may
+    change its copy of the tabs before the call.
+    """
+
+    def run(entry: str) -> dict:
+        node = CAMPAIGN_NODES["Plan"]
+        tabs = {
+            "Collect settings": {"settings": player_settings},
+            "Collect campaigns": {"campaigns": campaign_rows},
+        }
+        nodes = {entry: {"run_now": run_now_of(entry)}, **tabs}
+        values = query_parameters(node, items=[tabs["Collect campaigns"]], nodes=nodes)
+        assert values[0] is run_now_of(entry)
+        [row] = run_node(node, *values)
+        return row["p"]
+
+    return run
+
+
+def test_campaigns_are_planned_every_hour_and_each_whale_task_is_sent():
+    assert (CAMPAIGNS["id"], CAMPAIGNS["name"]) == (
+        "ckPlayersCampgns",
+        "Players · Campaigns",
+    )
+    assert edges(CAMPAIGNS) == {
+        ("Every hour", 0, "Hourly"),
+        ("Run now", 0, "Now"),
+        ("Hourly", 0, "Settings"),
+        ("Now", 0, "Settings"),
+        ("Settings", 0, "Settings tab"),
+        ("Settings tab", 0, "Collect settings"),
+        ("Collect settings", 0, "Campaigns tab"),
+        ("Campaigns tab", 0, "Collect campaigns"),
+        ("Collect campaigns", 0, "Plan"),
+        ("Plan", 0, "Ready?"),
+        # No segments of the studio day yet: the run waits and writes nothing.
+        ("Ready?", 1, "Log waiting"),
+        ("Ready?", 0, "Log planned"),
+        # Each new whale task goes to the team chat, one at a time.
+        ("Ready?", 0, "Whale tasks"),
+        ("Whale tasks", 0, "One at a time"),
+        ("One at a time", 1, "Telegram task"),
+        ("Telegram task", 0, "Log task sent"),
+        ("Log task sent", 0, "Pause"),
+        ("Pause", 0, "One at a time"),
+    }
+    named = {
+        name for source, _, target in edges(CAMPAIGNS) for name in (source, target)
+    }
+    assert named == set(CAMPAIGN_NODES)
+    # n8n runs the branches of a node from the top down: the journal row
+    # comes before the tasks.
+    position = {name: node["position"] for name, node in CAMPAIGN_NODES.items()}
+    assert position["Log planned"][1] < position["Whale tasks"][1]
+    assert CAMPAIGN_NODES["Every hour"]["parameters"] == {
+        "rule": {"interval": [{"expression": "0 * * * *", "field": "cronExpression"}]}
+    }
+    assert CAMPAIGN_NODES["Run now"]["parameters"] == {"inputSource": "passthrough"}
+    assert CAMPAIGN_NODES["Whale tasks"]["parameters"] == {
+        "fieldToSplitOut": "p.whale_tasks",
+        "options": {},
+    }
+
+
+@pytest.mark.parametrize(("entry", "run_now"), [("Hourly", False), ("Now", True)])
+def test_each_entry_says_whether_the_run_is_a_run_now(entry, run_now):
+    node = CAMPAIGN_NODES[entry]
+    assert (node["type"], node["typeVersion"]) == ("n8n-nodes-base.set", 3.5)
+    [assignment] = node["parameters"]["assignments"]["assignments"]
+    assert (assignment["name"], assignment["type"]) == ("run_now", "boolean")
+    assert assignment["value"] is run_now
+    # Only the flag goes on: "Include Other Input Fields" is off.
+    assert node["parameters"].get("includeOtherFields", False) is False
+
+
+def test_plan_takes_run_now_from_the_entry_that_ran_and_each_tab_from_its_field(
+    run_js,
+):
+    parameters = CAMPAIGN_NODES["Plan"]["parameters"]
+    assert parameters["query"] == (
+        "SELECT plan_campaigns(now(), $1, $2::jsonb, $3::jsonb) AS p"
+    )
+    collected = {}
+    for name, tab in (("Settings tab", "Settings"), ("Campaigns tab", "Campaigns")):
+        assert CAMPAIGN_NODES[name]["parameters"]["sheetName"]["value"] == tab
+        [(_, _, collect)] = [edge for edge in edges(CAMPAIGNS) if edge[0] == name]
+        field = CAMPAIGN_NODES[collect]["parameters"]["destinationFieldName"]
+        collected[collect] = {field: [{"tab": tab}]}
+    expression = javascript(parameters["options"]["queryReplacement"])
+    # A run comes in through one entry; the other one does not run.
+    for entry, run_now in (("Hourly", False), ("Now", True)):
+        values = run_js(
+            f"return ({expression});",
+            items=[collected["Collect campaigns"]],
+            nodes={entry: {"run_now": run_now}, **collected},
+        )
+        # plan_campaigns(at, run_now, settings, campaigns)
+        assert values[0] is run_now
+        assert [json.loads(value) for value in values[1:]] == [
+            [{"tab": "Settings"}],
+            [{"tab": "Campaigns"}],
+        ]
+
+
+def test_plan_waits_for_the_segments_of_the_day_and_writes_nothing(
+    conn, add_player, add_sessions, add_segment, plan
+):
+    [today] = conn.execute("SELECT studio_date(now())").fetchone()
+    sleeping = add_player(nickname="SleepyCog2", timezone="Europe/Chisinau")
+    add_sessions(sleeping, datetime.now(timezone.utc) - timedelta(days=20))
+    add_segment(sleeping, today - timedelta(days=1), stage="sleeping")  # yesterday's
+    conn.execute("SET ROLE n8n_app")
+    # Even "Run now" waits: before the Night, nobody has a segment of the day.
+    assert plan("Now") == {
+        "ready": False,
+        "day": today.isoformat(),
+        "due": 0,
+        "pushes": 0,
+        "control": 0,
+        "tasks": 0,
+        "by_campaign": NO_CAMPAIGNS,
+        "whale_tasks": [],
+    }
+    assert written(conn) == []
+
+
+def test_hourly_takes_the_hour_that_began_and_run_now_everyone_due_today(
+    conn, add_player, add_sessions, add_segment, plan, player_settings
+):
+    # The campaign hour is the studio's hour now. now() is the moment of the
+    # test's transaction: Plan's now() is the same moment.
+    hour, utc_offset, today = conn.execute(
+        "SELECT extract(hour FROM now() AT TIME ZONE 'Europe/Chisinau')::int, "
+        "extract(epoch FROM (now() AT TIME ZONE 'Europe/Chisinau') "
+        "- (now() AT TIME ZONE 'UTC'))::int / 3600, studio_date(now())"
+    ).fetchone()
+    setting(player_settings, "campaign_local_hour")["Value"] = str(hour)
+    setting(player_settings, "control_share_pct")["Value"] = "0"  # pushes only
+
+    def sleeper(nickname: str, hours_ahead: int) -> int:
+        # A fixed offset from UTC, so summer time never moves their clock
+        # against the studio's ("Etc/GMT-2" is UTC+2: POSIX turns the sign).
+        zone = f"Etc/GMT-{utc_offset + hours_ahead}"
+        player_id = add_player(nickname=nickname, timezone=zone)
+        add_sessions(player_id, datetime.now(timezone.utc) - timedelta(days=20))
+        add_segment(player_id, today, stage="sleeping")
+        return player_id
+
+    on_time = sleeper("ClockCog1", 0)  # the studio's clock: the hour has just begun
+    early = sleeper("EarlyBird2", 3)  # 3 hours ahead: their hour came 3 hours ago
+    conn.execute("SET ROLE n8n_app")
+    hourly = plan("Hourly")
+    assert (hourly["ready"], hourly["due"], hourly["pushes"]) == (True, 1, 1)
+    assert written(conn) == [(on_time, "comeback_gift", "push", COMEBACK_GIFT_RO)]
+    # "Run now" takes everyone whose hour has come today: on_time has had theirs.
+    everyone = plan("Now")
+    assert (everyone["due"], everyone["pushes"]) == (2, 1)
+    assert [row[0] for row in written(conn)] == [on_time, early]
+    # A second run adds nothing.
+    again = plan("Now")
+    assert (again["due"], again["pushes"], again["control"], again["tasks"]) == (
+        2,
+        0,
+        0,
+        0,
+    )
+    assert len(written(conn)) == 2
+
+
+def test_a_whale_task_goes_to_the_team_chat_as_the_database_wrote_it(
+    conn,
+    add_player,
+    add_sessions,
+    add_payment,
+    add_segment,
+    plan,
+    player_settings,
+    run_js,
+):
+    # Midnight in the studio's zone: by now everyone's campaign hour has come.
+    setting(player_settings, "campaign_local_hour")["Value"] = "0"
+    now = datetime.now(timezone.utc)
+    [today] = conn.execute("SELECT studio_date(now())").fetchone()
+    brass = add_player(nickname="BrassDuke", vip_level=4, timezone="Europe/Chisinau")
+    add_sessions(brass, now - timedelta(days=6, hours=1))
+    add_payment(brass, now - timedelta(days=10), "149.99", "crystals_huge")
+    add_segment(brass, today, stage="at_risk", value_tier="whale", churn_risk="high")
+    conn.execute("SET ROLE n8n_app")
+    p = plan("Now")
+    task = (
+        "🐋 Whale at risk · for Daria Ceban (VIP manager)\n"
+        "BrassDuke · ro · RO · VIP level 4\n"
+        "Paid $149.99 in 30 days, $149.99 in all\n"
+        "Last login 6 days ago. Churn risk: high\n"
+        "No push was sent: please reach out in person."
+    )
+    assert (p["tasks"], p["pushes"], p["control"]) == (1, 0, 0)
+    assert p["whale_tasks"] == [
+        {"player_id": brass, "nickname": "BrassDuke", "text": task}
+    ]
+    # "Whale tasks" makes an item of each task; Telegram sends its text.
+    text = javascript(CAMPAIGN_NODES["Telegram task"]["parameters"]["text"])
+    assert run_js(f"return ({text});", items=p["whale_tasks"]) == task
+
+
+def test_a_run_goes_on_with_the_segments_and_tasks_go_to_the_team_chat(run_js):
+    assert condition(CAMPAIGN_NODES["Ready?"]) == ("={{ $json.p.ready }}", IS_TRUE, "")
+    parameters = CAMPAIGN_NODES["Telegram task"]["parameters"]
+    assert parameters["chatId"] == (
+        "={{ $('Settings').first().json.s.telegram_team_chat_id }}"
+    )
+    text = javascript(parameters["text"])
+    task = {"player_id": 17, "nickname": "Tom", "text": "🐋 for Tom & <Jerry>\nx"}
+    assert run_js(f"return ({text});", items=[task]) == (
+        "🐋 for Tom &amp; &lt;Jerry&gt;\nx"
+    )
+
+
+def test_whale_tasks_go_one_at_a_time_with_a_pause():
+    batches = CAMPAIGN_NODES["One at a time"]
+    assert (batches["type"], batches["typeVersion"]) == (
+        "n8n-nodes-base.splitInBatches",
+        3,
+    )
+    assert batches["parameters"] == {"batchSize": 1, "options": {}}
+    pause = CAMPAIGN_NODES["Pause"]
+    assert pause["type"] == "n8n-nodes-base.wait"
+    assert pause["parameters"] == {
+        "amount": 1,
+        "resume": "timeInterval",
+        "unit": "seconds",
+    }
+    # Output 0 ("done") leads nowhere: after the last task the run ends.
+    assert {edge for edge in edges(CAMPAIGNS) if edge[0] == "One at a time"} == {
+        ("One at a time", 1, "Telegram task")
+    }
+
+
+def test_each_outcome_of_a_campaign_run_goes_into_the_journal(
+    conn, run_node, query_parameters
+):
+    day = "2026-12-22"
+    waiting = {"p": {"ready": False, "day": day, "whale_tasks": []}}
+    planned = {"p": {"ready": True, "day": day, "whale_tasks": []}}
+    task = {"player_id": 17, "nickname": "BrassDuke", "text": "🐋 Whale at risk"}
+    answer = {"ok": True, "result": {"message_id": 64}}  # what Telegram gives back
+    runs = [
+        ("Log waiting", [waiting], {}),
+        ("Log planned", [planned], {}),
+        ("Log task sent", [answer], {"One at a time": task}),
+    ]
+    conn.execute("SET ROLE n8n_app")
+    for name, items, nodes in runs:
+        node = CAMPAIGN_NODES[name]
+        run_node(node, *query_parameters(node, items=items, nodes=nodes))
+    assert conn.execute(JOURNAL).fetchall() == [
+        ("players-campaigns", None, day, "campaigns_waiting", "skipped", None),
+        ("players-campaigns", None, day, "campaigns_planned", "ok", None),
+        ("players-campaigns", "player", "17", "whale_task_sent", "ok", None),
+    ]
