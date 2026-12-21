@@ -591,3 +591,227 @@ BEGIN
     RETURN v_result;
 END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Campaign effect and the daily summary
+-- ---------------------------------------------------------------------------
+
+-- What a campaign wants the player to do within 7 days of the message: come
+-- back to the game or buy something. The whale task and the VIP
+-- congratulation have no goal: they are not measured.
+CREATE OR REPLACE FUNCTION campaign_goal(p_campaign text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE p_campaign
+               WHEN 'comeback_gift' THEN 'came_back'
+               WHEN 'favourite_pack' THEN 'bought'
+           END
+$$;
+
+-- The name of a campaign in the team's messages and the "Campaign results" tab.
+CREATE OR REPLACE FUNCTION campaign_title(p_campaign text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE p_campaign
+               WHEN 'comeback_gift' THEN 'Comeback gift'
+               WHEN 'favourite_pack' THEN 'Favourite pack'
+               WHEN 'whale_at_risk' THEN 'Whale at risk'
+               WHEN 'vip_level_up' THEN 'VIP level up'
+           END
+$$;
+
+-- A week by its Monday: 'Dec 7–13', or 'Nov 30–Dec 6' across two months.
+CREATE OR REPLACE FUNCTION week_text(p_week_start date) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT to_char(monday, 'Mon FMDD') || '–'
+           || to_char(sunday, CASE WHEN extract(month FROM sunday) = extract(month FROM monday)
+                                   THEN 'FMDD' ELSE 'Mon FMDD' END)
+    FROM (SELECT p_week_start::timestamp AS monday,
+                 (p_week_start + 6)::timestamp AS sunday) AS week
+$$;
+
+-- The share of a group that reached the goal, in % with one decimal; NULL
+-- for an empty group. The effect is the difference of two such shares, so
+-- the numbers the team reads add up: 12.4% - 5.3% = +7.1 pp.
+CREATE OR REPLACE FUNCTION goal_share(p_reached integer, p_group integer) RETURNS numeric
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT round(100.0 * p_reached / nullif(p_group, 0), 1)
+$$;
+
+-- Measure the campaign weeks that can be measured now and keep their counts
+-- in campaign_results, once per week. A week (Monday to Sunday, studio time)
+-- of a campaign with a goal is ready when its last message has had its 7
+-- days: 14 days after its Monday. The horizon is p_at, or the last session
+-- in the database if that is earlier: on a database the game stopped filling,
+-- every player would look as if they never came back. A message reached its
+-- goal with a session (came back) or a successful payment (bought) in the 7
+-- days after it, days of 24 hours as in the campaigns. Pushes and the control
+-- group are counted apart.
+-- Returns {"evaluated": rows written, "weeks": ["2026-11-30", ...]}.
+CREATE OR REPLACE FUNCTION evaluate_campaigns(p_at timestamptz DEFAULT now()) RETURNS jsonb
+LANGUAGE sql AS $$
+    WITH horizon AS (
+        SELECT least(p_at, (SELECT max(started_at) FROM sessions)) AS at
+    ), measured AS (
+        -- the messages of campaigns with a goal, with their week
+        SELECT m.player_id, m.campaign, m.channel, m.is_control, m.created_at,
+               campaign_goal(m.campaign) AS goal,
+               date_trunc('week', m.created_at AT TIME ZONE 'Europe/Chisinau')::date AS week_start
+        FROM player_messages AS m
+        WHERE campaign_goal(m.campaign) IS NOT NULL
+    ), ready AS (
+        -- the weeks that are complete and not measured yet
+        SELECT DISTINCT ms.campaign, ms.week_start
+        FROM measured AS ms, horizon
+        WHERE (ms.week_start + 14)::timestamp AT TIME ZONE 'Europe/Chisinau' <= horizon.at
+          AND NOT EXISTS (SELECT 1 FROM campaign_results AS r
+                          WHERE r.campaign = ms.campaign AND r.week_start = ms.week_start)
+    ), judged AS (
+        SELECT ms.*,
+               CASE ms.goal
+                   WHEN 'came_back' THEN EXISTS (
+                       SELECT 1 FROM sessions AS s
+                       WHERE s.player_id = ms.player_id
+                         AND s.started_at > ms.created_at
+                         AND s.started_at <= ms.created_at + 7 * interval '24 hours')
+                   ELSE EXISTS (
+                       SELECT 1 FROM payments AS pay
+                       WHERE pay.player_id = ms.player_id AND pay.status = 'success'
+                         AND pay.paid_at > ms.created_at
+                         AND pay.paid_at <= ms.created_at + 7 * interval '24 hours')
+               END AS reached
+        FROM measured AS ms
+        JOIN ready USING (campaign, week_start)
+    ), written AS (
+        INSERT INTO campaign_results AS r
+            (campaign, week_start, goal, sent, control, sent_reached, control_reached, evaluated_at)
+        SELECT campaign, week_start, goal,
+               count(*) FILTER (WHERE channel = 'push'),
+               count(*) FILTER (WHERE is_control),
+               count(*) FILTER (WHERE channel = 'push' AND reached),
+               count(*) FILTER (WHERE is_control AND reached),
+               p_at
+        FROM judged
+        GROUP BY campaign, week_start, goal
+        ON CONFLICT (campaign, week_start) DO NOTHING  -- a run at the same time wrote it
+        RETURNING r.week_start
+    )
+    SELECT jsonb_build_object(
+        'evaluated', count(*),
+        'weeks', coalesce(jsonb_agg(DISTINCT week_start ORDER BY week_start), '[]'))
+    FROM written
+$$;
+
+-- The "Campaign results" tab: one row per measured week, keyed by the headers
+-- in tab order (json keeps the order; jsonb would not). With fewer than 30
+-- players in the control group one player more or less moves its share by 3
+-- points or more, so the effect is not given.
+CREATE OR REPLACE FUNCTION campaign_results_rows() RETURNS SETOF json
+LANGUAGE sql STABLE AS $$
+    SELECT json_build_object(
+        'Campaign', campaign_title(r.campaign),
+        'Week', r.week_start,
+        'Goal', replace(r.goal, '_', ' '),
+        'Sent', r.sent,
+        'Control', r.control,
+        'Reached goal with push, %', sheet_cell(share.push),
+        'Reached goal in control, %', sheet_cell(share.control),
+        'Effect, pp', CASE WHEN r.control < 30 THEN to_json('too few players to measure'::text)
+                           ELSE sheet_cell(share.push - share.control) END,
+        'Evaluated', studio_time(r.evaluated_at))
+    FROM campaign_results AS r
+    CROSS JOIN LATERAL (
+        SELECT goal_share(r.sent_reached, r.sent) AS push,
+               goal_share(r.control_reached, r.control) AS control
+    ) AS share
+    ORDER BY r.week_start, r.campaign
+$$;
+
+-- The 11:00 message to the studio head: the campaign messages of the studio
+-- day before p_at, the effect of the last measured week and one push as an
+-- example. Returns {text, day, pushes, control, tasks}: the pushes and the
+-- control rows of comeback_gift and favourite_pack, and the whale tasks.
+CREATE OR REPLACE FUNCTION campaign_day_summary(p_at timestamptz, p_settings jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_day        date := studio_date(p_at) - 1;
+    v_from       timestamptz := v_day::timestamp AT TIME ZONE 'Europe/Chisinau';
+    v_to         timestamptz := (v_day + 1)::timestamp AT TIME ZONE 'Europe/Chisinau';
+    v_order      text[] := ARRAY['comeback_gift', 'favourite_pack', 'whale_at_risk', 'vip_level_up'];
+    v_week       date := (SELECT max(week_start) FROM campaign_results);
+    v_day_lines  text;
+    v_week_lines text;
+    v_example    text;
+    v_pushes     bigint;
+    v_control    bigint;
+    v_tasks      bigint;
+BEGIN
+    -- one line per campaign that wrote anything that day
+    SELECT string_agg('• ' || campaign_title(c.campaign) || ': ' || CASE c.campaign
+               WHEN 'whale_at_risk' THEN
+                   count_text(c.messages, 'task', 'tasks') || ' for the VIP manager'
+               WHEN 'vip_level_up' THEN
+                   count_text(c.messages, 'congratulation', 'congratulations')
+               ELSE
+                   count_text(c.pushes, 'push', 'pushes') || ', '
+                   || c.control || ' in the control group'
+           END, E'\n' ORDER BY array_position(v_order, c.campaign)),
+           coalesce(sum(c.pushes) FILTER (WHERE c.campaign <> 'vip_level_up'), 0),
+           coalesce(sum(c.control), 0),
+           coalesce(sum(c.messages) FILTER (WHERE c.campaign = 'whale_at_risk'), 0)
+    INTO v_day_lines, v_pushes, v_control, v_tasks
+    FROM (
+        SELECT m.campaign, count(*) AS messages,
+               count(*) FILTER (WHERE m.channel = 'push') AS pushes,
+               count(*) FILTER (WHERE m.is_control) AS control
+        FROM player_messages AS m
+        WHERE m.created_at >= v_from AND m.created_at < v_to
+          AND m.campaign = ANY (v_order)
+        GROUP BY m.campaign
+    ) AS c;
+
+    -- the last measured week, its campaigns in the same order
+    SELECT format('Last measured week, %s:', week_text(v_week)) || E'\n'
+           || string_agg('• ' || campaign_title(r.campaign) || ': ' || CASE
+                  WHEN r.control < 30 THEN
+                      format('too few players to measure (control group %s, needs 30)', r.control)
+                  WHEN r.sent = 0 THEN
+                      format('no pushes were sent (%s in the control group)', r.control)
+                  ELSE
+                      format('%s%% %s with a push, %s%% without → %s pp (%s and %s players)',
+                             to_char(share.push, 'FM990.0'), replace(r.goal, '_', ' '),
+                             to_char(share.control, 'FM990.0'),
+                             to_char(share.push - share.control, 'FMSG990.0'),
+                             r.sent, r.control)
+              END, E'\n' ORDER BY array_position(v_order, r.campaign))
+    INTO v_week_lines
+    FROM campaign_results AS r
+    CROSS JOIN LATERAL (
+        SELECT goal_share(r.sent_reached, r.sent) AS push,
+               goal_share(r.control_reached, r.control) AS control
+    ) AS share
+    WHERE r.week_start = v_week;
+
+    -- the first campaign push of the day (control rows have channel 'none')
+    SELECT format('Example push (%s): %s', m.language, m.body)
+    INTO v_example
+    FROM player_messages AS m
+    WHERE m.created_at >= v_from AND m.created_at < v_to
+      AND m.channel = 'push' AND m.campaign IN ('comeback_gift', 'favourite_pack')
+    ORDER BY m.id
+    LIMIT 1;
+
+    RETURN jsonb_build_object(
+        'text', concat_ws(E'\n',
+            format('📣 Player campaigns · for %s (studio head)',
+                   setting_text(p_settings, 'studio_head')),
+            format('Yesterday, %s:', to_char(v_day::timestamp, 'Mon FMDD')),
+            coalesce(v_day_lines, '• No campaign messages'),
+            coalesce(v_week_lines,
+                     'No week has been measured yet: a week is measured 7 days after it ends.'),
+            v_example),  -- no push that day: no example line
+        'day', v_day,
+        'pushes', v_pushes,
+        'control', v_control,
+        'tasks', v_tasks);
+END
+$$;
