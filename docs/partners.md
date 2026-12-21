@@ -10,7 +10,7 @@ It runs on **n8n** (8 workflows), **PostgreSQL** (every rule is an SQL function 
 
 The design rule: the database computes, n8n connects. Deduplication, scoring, routing and deadlines are SQL functions in one file, covered by pytest tests. n8n calls them and moves data between the sheet, Telegram and Claude; its own steps only choose a branch, shape a request or format a message. So the logic lives in one place, it is tested instead of clicked through, and the workflows stay plain JSON that is easy to review in git.
 
-**Contents:** [Problem](#problem) · [How it works](#how-it-works) · [Deduplication](#deduplication) · [Scoring and routing](#scoring-and-routing) · [Deadlines](#deadlines) · [AI](#ai) · [Failures](#failures) · [Workflows as code](#workflows-as-code) · [Security](#security) · [Data](#data) · [Run the demos](#run-the-demos) · [Screenshots](#screenshots)
+**Contents:** [Problem](#problem) · [How it works](#how-it-works) · [Deduplication](#deduplication) · [Scoring and routing](#scoring-and-routing) · [Deadlines](#deadlines) · [AI](#ai) · [Failures](#failures) · [Workflows as code](#workflows-as-code) · [Security](#security) · [Data](#data) · [Run the demos](#run-the-demos)
 
 ## Problem
 
@@ -66,6 +66,14 @@ This is the demo `make demo-partner-multichannel`. It always plays SteamWarden. 
 
 From here the clock runs. If the status is still `new` 4 hours after the application, Irina gets a reminder. If it is still `new` a day after the reminder, the head of partnerships hears about it. When Irina sets the status to `in progress` in the sheet, the next hourly run copies it into the database. When they agree, she types a partner code into the row, and every night the row shows how many players came with that code and what they paid.
 
+Here is a real run of `make demo-partner-multichannel`, the third one, so the creator is SteamWarden3. The team group got one hot alert and two short notes (the sheet id in the links is covered on this screenshot):
+
+![The team group after make demo-partner-multichannel: one hot alert and two "wrote again" notes](img/partners-telegram-messages.png)
+
+In the `Applications` tab SteamWarden3 is one row, the last one: 3 applications, channels `form, discord, email`, score 60, `hot`. The rows above it come from earlier demo runs. This time the partner went to Victor Moraru, the head of partnerships: the head gets a new partner only when no manager fits (see [Routing](#routing)).
+
+![The Applications tab of the CRM sheet, with SteamWarden3's row at the bottom](img/partners-crm-row.png)
+
 ### The whole picture
 
 In the demo, Discord and email are played by the simulator: it posts their messages to the same intake webhook as the form.
@@ -111,6 +119,40 @@ flowchart LR
 Times are studio time (Europe/Chisinau). Deadlines, digest and results also have a "Run now" trigger, so they can be started from the n8n command line.
 
 The studio bot takes applications in private chats only. It thanks the sender in their language (Russian, Romanian or English), answers `/start` with a short welcome and asks for text when a message has none. It ignores messages in groups, the team's own group included.
+
+### In the n8n editor
+
+**Partners · Intake (webhook).** Checks the body: a good one is saved to `partner_inbox` and gets `202`, a bad one gets `400` with the reasons. A new application, not a repeat of the same message, wakes the dispatcher.
+
+![Partners · Intake (webhook) in the n8n editor](img/partners-intake-webhook.png)
+
+**Partners · Intake (Telegram).** Takes messages to the bot in private chats. It answers `/start` with a welcome and asks for text when a message has none. It saves the rest to the inbox; a new message gets a thank-you in the sender's language and wakes the dispatcher.
+
+![Partners · Intake (Telegram) in the n8n editor](img/partners-intake-telegram.png)
+
+**Partners · Dispatch.** Woken by an intake, and every minute in case a wake-up was missed, it takes the new applications from the inbox and runs Process application once for each. A failed application goes back to the queue, and the admin gets one alert about it, not one per retry.
+
+![Partners · Dispatch in the n8n editor](img/partners-dispatch.png)
+
+**Partners · Process application.** The main workflow, one application per run: the fields (Claude reads free text), deduplication, score, manager, the CRM row, then the hot alert, the "wrote again" note or a place in the morning digest. Each step adds a line to the journal.
+
+![Partners · Process application in the n8n editor](img/partners-process.png)
+
+**Partners · Deadlines.** Every hour at :05 it copies people's edits from the sheet into the database and fills `First response`, writes each manager's load into `In work`, then sends the due reminders and escalations one message at a time.
+
+![Partners · Deadlines in the n8n editor](img/partners-control.png)
+
+**Partners · Morning digest.** At 10:00, one message per manager with the warm and cold applications they have not heard about yet. The partners are marked right after their message goes out.
+
+![Partners · Morning digest in the n8n editor](img/partners-digest.png)
+
+**Partners · Results.** Every night at 02:00 it writes into the CRM how many players entered each partner code and what they paid: the `Players` and `Revenue` columns.
+
+![Partners · Results in the n8n editor](img/partners-results.png)
+
+**System · Error alert.** When a run of another workflow fails, the admin gets one Telegram message: the workflow, the step, the reason and a link to the run. If Telegram does not take it, the journal gets `alert_failed` and this run ends in an error. Process application reports through the dispatcher instead.
+
+![System · Error alert in the n8n editor](img/system-error-alert.png)
 
 ## Deduplication
 
@@ -439,16 +481,3 @@ More options: `.venv/bin/python -m simulator.demo --help`, for example `partner-
 Where to look: the spreadsheet, the team group in Telegram, the n8n editor's list of runs, and the journal (`make psql`, then `SELECT logged_at, workflow, entity_id, action, result FROM automation_log ORDER BY id DESC LIMIT 20;`).
 
 To run a scheduled workflow now: `docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=ckPartnersDeadln`. The command starts a second n8n inside the container, and its task broker needs a port of its own while the main n8n runs. Runs started this way do not start the error workflow.
-
-## Screenshots
-
-- [Partners · Intake (webhook)](img/partners-intake-webhook.png)
-- [Partners · Intake (Telegram)](img/partners-intake-telegram.png)
-- [Partners · Dispatch](img/partners-dispatch.png)
-- [Partners · Process application](img/partners-process.png)
-- [Partners · Deadlines](img/partners-control.png)
-- [Partners · Morning digest](img/partners-digest.png)
-- [Partners · Results](img/partners-results.png)
-- [System · Error alert](img/system-error-alert.png)
-- [The CRM row after `make demo-partner-multichannel`](img/partners-crm-row.png)
-- [The Telegram messages after `make demo-partner-multichannel`](img/partners-telegram-messages.png)
