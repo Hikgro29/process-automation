@@ -49,6 +49,10 @@ N8N_URL = os.environ.get("N8N_URL", "http://localhost:5678")
 PAYMENT_WEBHOOK = f"{N8N_URL}/webhook/player-payment"
 NOTIFY_TIMEOUT_S = 30  # n8n answers after the VIP level check
 TICK_S = 1
+# No catch-up: at most this much real time is played in one tick. A longer
+# gap (the laptop slept, the terminal was paused, n8n answered slowly) is not
+# played back as one burst of sessions and payments.
+MAX_TICK_S = 10
 RATE_DAYS = 28  # the usual rate: sessions per day over the last 4 weeks
 NO_PLAYERS = (
     f"No player has played in the last {cfg.LIVE_RECENT_DAYS} days: "
@@ -252,7 +256,11 @@ def notify_payment(url: str, token: str, payment_id: int) -> tuple[int, dict] | 
             return response.status, json_object(response.read())
     except urllib.error.HTTPError as error:
         with error:  # an error answer holds the connection too
-            return error.code, json_object(error.read())
+            try:
+                body = error.read()
+            except (OSError, http.client.HTTPException):  # cut off while reading
+                body = b""
+            return error.code, json_object(body)
     except (OSError, http.client.HTTPException):  # refused, timed out, cut off
         return None
 
@@ -348,7 +356,7 @@ def run(
         while True:
             sleep(TICK_S)
             now = clock()
-            elapsed_s = (now - last).total_seconds()
+            elapsed_s = min((now - last).total_seconds(), MAX_TICK_S)
             last = now
             sessions = tick(players, now, elapsed_s, speed, rng, used_ids)
             write_tick(conn, sessions)

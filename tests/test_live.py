@@ -277,6 +277,19 @@ def test_notify_payment_returns_errors_and_none_when_n8n_is_down(monkeypatch):
     assert notify_payment(WEBHOOK, "game-secret", 42) is None
 
 
+def test_an_error_answer_cut_off_while_reading_is_still_an_answer(monkeypatch):
+    class CutOff(io.BytesIO):  # a real file object whose read breaks off
+        def read(self, *size):
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(WEBHOOK, 502, "Bad Gateway", {}, CutOff())
+
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    # The run must go on: the status is known, the body is lost.
+    assert notify_payment(WEBHOOK, "game-secret", 42) == (502, {})
+
+
 class FakeTime:
     """A clock that moves only while the run sleeps; Ctrl+C after the last tick."""
 
@@ -357,6 +370,29 @@ def test_three_ticks_write_report_and_print(
         f"live: stopped after 3 s: {sessions} sessions, "
         f"{len(notified)} payments, 1 level-up",
     )
+
+
+def test_a_long_pause_is_not_played_back(conn, add_player, add_sessions):
+    # 10 players who played once a day for 4 weeks: a usual day each.
+    for number in range(10):
+        player = add_player(nickname=f"SteadyGear{number}")
+        add_sessions(player, *(NOW - timedelta(days=day, hours=1) for day in range(28)))
+    conn.commit()
+
+    class SleepingLaptop(FakeTime):
+        def sleep(self, seconds: float) -> None:
+            if self.ticks == 0:
+                raise KeyboardInterrupt
+            self.ticks -= 1
+            self.moment += timedelta(hours=8)  # the laptop slept during this tick
+
+    clock = SleepingLaptop(NOW, ticks=1)
+    counts = run(
+        conn, 20, random.Random(5), clock.now, clock.sleep, lambda _: None, [].append
+    )
+    # Played back, 8 hours at 20x would be 6.7 game days: about 67 sessions.
+    # At most MAX_TICK_S of real time is played: 200 game seconds, about none.
+    assert counts["sessions"] <= 2
 
 
 def test_without_recent_players_there_is_nothing_to_play(
