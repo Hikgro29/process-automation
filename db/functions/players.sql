@@ -4,6 +4,9 @@
 -- these functions as they are: an array of rows keyed by the header, every
 -- cell as text or a number. A mistake in a tab raises an error that names the
 -- tab and the cell, so the team sees it instead of a silently wrong result.
+-- Such functions are STABLE, never IMMUTABLE: PostgreSQL may evaluate an
+-- IMMUTABLE call with constant arguments early, while planning a query, even
+-- in a CASE branch that never runs, and its error would stop the whole query.
 -- "Studio time" is Europe/Chisinau.
 
 -- ---------------------------------------------------------------------------
@@ -12,7 +15,7 @@
 
 -- One value of the "Settings" tab (columns Setting, Value, Meaning).
 CREATE OR REPLACE FUNCTION setting_text(p_settings jsonb, p_key text) RETURNS text
-LANGUAGE plpgsql IMMUTABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_value text;
 BEGIN
@@ -29,7 +32,7 @@ $$;
 
 -- A number from the "Settings" tab: "1 000" and "1,000" are 1000.
 CREATE OR REPLACE FUNCTION setting_number(p_settings jsonb, p_key text) RETURNS numeric
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT sheet_number(format('Settings tab, %s', p_key), setting_text(p_settings, p_key))
 $$;
 
@@ -49,7 +52,7 @@ $$;
 -- The row of a campaign in the "Campaigns" tab (columns Campaign, Enabled,
 -- Who, Offer, Days, Goal, Text ru, Text ro, Text en).
 CREATE OR REPLACE FUNCTION campaign_row(p_campaigns jsonb, p_campaign text) RETURNS jsonb
-LANGUAGE plpgsql IMMUTABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_row jsonb;
 BEGIN
@@ -66,7 +69,7 @@ $$;
 
 -- Is a campaign switched on? Enabled is yes, true or 1; anything else is off.
 CREATE OR REPLACE FUNCTION campaign_enabled(p_campaigns jsonb, p_campaign text) RETURNS boolean
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT lower(btrim(coalesce(campaign_row(p_campaigns, p_campaign) ->> 'Enabled', '')))
            IN ('yes', 'true', '1')
 $$;
@@ -74,10 +77,11 @@ $$;
 -- The push text of a campaign in a language, from the "Campaigns" tab, with
 -- its placeholders filled in from p_values, e.g. {"gift": "200"}. An empty
 -- text, or a placeholder left over (a typo such as {gfit}), is a mistake in
--- the tab: it raises an error instead of reaching the players.
+-- the tab: it raises an error instead of reaching the players. So does a value
+-- that is missing (JSON null): replace() would turn the whole text into NULL.
 CREATE OR REPLACE FUNCTION campaign_text(p_campaigns jsonb, p_campaign text,
                                          p_language text, p_values jsonb) RETURNS text
-LANGUAGE plpgsql IMMUTABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_text text := btrim(coalesce(
         campaign_row(p_campaigns, p_campaign) ->> ('Text ' || p_language), ''));
@@ -87,6 +91,10 @@ BEGIN
         RAISE EXCEPTION 'Campaigns tab: % has no "Text %"', p_campaign, p_language;
     END IF;
     FOR v_item IN SELECT key, value FROM jsonb_each_text(coalesce(p_values, '{}')) LOOP
+        IF v_item.value IS NULL THEN
+            RAISE EXCEPTION 'Campaigns tab: "Text %" of % has no value for {%}',
+                p_language, p_campaign, v_item.key;
+        END IF;
         v_text := replace(v_text, '{' || v_item.key || '}', v_item.value);
     END LOOP;
     IF v_text ~ '\{[^{}]*\}' THEN

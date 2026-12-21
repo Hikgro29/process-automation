@@ -1,10 +1,15 @@
 """The building blocks of the Players SQL: tabs, texts, money and counts."""
 
+import json
 from datetime import date
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
+
+
+# Any rows of the Settings tab: the dead branch never reads them.
+PLAYER_ROWS = [{"Setting": "whale_usd_30d", "Value": "100"}]
 
 
 def one(conn, query: str, *params):
@@ -153,6 +158,36 @@ def test_a_placeholder_typo_never_reaches_players(conn, campaign_rows):
             Jsonb(campaign_rows),
             Jsonb({"gift": "200"}),
         )
+
+
+def test_an_empty_placeholder_value_names_itself(conn, campaign_rows):
+    # A JSON null would make replace() return NULL: no text and no clear error.
+    with pytest.raises(psycopg.errors.RaiseException, match="no value for {pack}"):
+        one(
+            conn,
+            "SELECT campaign_text(%s, 'favourite_pack', 'en', %s)",
+            Jsonb(campaign_rows),
+            Jsonb({"pack": None, "discount": 30}),
+        )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "campaign_text(%s::jsonb, 'whale_at_risk', 'en', '{}')",  # it has no texts
+        "campaign_row(%s::jsonb, 'lucky_wheel')",  # no such row
+        "setting_number(%s::jsonb, 'fresh_hours')",  # no such setting
+    ],
+)
+def test_a_branch_that_never_runs_raises_nothing(conn, campaign_rows, call):
+    # The tab comes as a constant, as from an n8n query parameter. An IMMUTABLE
+    # function would be evaluated while planning, even in this dead branch.
+    tab = json.dumps(campaign_rows if "campaign" in call else PLAYER_ROWS)
+    rows = conn.execute(
+        f"SELECT CASE WHEN g > 100 THEN {call} END FROM generate_series(1, 3) AS g",
+        (tab,),
+    ).fetchall()
+    assert rows == [(None,), (None,), (None,)]
 
 
 def test_the_vip_tab_link_waits_for_the_sheet(conn):
