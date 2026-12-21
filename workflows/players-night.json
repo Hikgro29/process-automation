@@ -1,0 +1,792 @@
+{
+  "connections": {
+    "Any VIP players?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Row fields",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log tab written",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Clear VIP tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Any VIP players?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect VIP rows": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Sync contacts",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Collect settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Recalculate",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every night at 03:00": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Fresh data?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Is fresh?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Is fresh?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings tab",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Telegram stale",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log segments": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "VIP tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Log synced": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "VIP rows",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Recalculate": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log segments",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Row fields": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write VIP tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Fresh data?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Settings tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Sync contacts": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log synced",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Telegram stale": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log stale",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "VIP rows": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Clear VIP tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "VIP tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Collect VIP rows",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Write VIP tab": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log tab written",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "ckPlayersNightly",
+  "name": "Players · Night",
+  "nodes": [
+    {
+      "id": "d29135a9-b492-4378-8020-d392121b8b62",
+      "name": "Run now",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        -100
+      ],
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "86f7992d-2067-4829-8138-47f8b92bc957",
+      "name": "Every night at 03:00",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "0 3 * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        100
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "6066a5b0-c20d-487a-8d95-ab88110a9c51",
+      "maxTries": 3,
+      "name": "Settings",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT jsonb_object_agg(key, value) AS s FROM app_settings"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "4a5a9820-774c-4137-aa77-33bb8b153fbb",
+      "maxTries": 3,
+      "name": "Fresh data?",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT game_data_fresh() AS f"
+      },
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "be4d31d3-3427-4ec6-9a8d-13168caabb53",
+      "name": "Is fresh?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "05702c32-cd4e-4261-b699-42dff0523138",
+              "leftValue": "={{ $json.f.fresh }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": "ckTelegramBot001",
+          "name": "Studio bot"
+        }
+      },
+      "id": "d0cce578-2960-4ef0-895b-ce0347a7ff00",
+      "maxTries": 3,
+      "name": "Telegram stale",
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Settings').first().json.s.telegram_admin_chat_id }}",
+        "text": "={{ $json.f.alert.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}"
+      },
+      "position": [
+        880,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "waitBetweenTries": 2000,
+      "webhookId": "83929755-a826-4993-b822-0c4edb7b816c"
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "190c5f17-fa84-4165-90bb-ef4ceed64015",
+      "maxTries": 3,
+      "name": "Log stale",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-night', null, null, 'stale_data', 'skipped', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1100,
+        200
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "62b78e9b-1be1-49f0-977d-f9587039bfe8",
+      "maxTries": 3,
+      "name": "Settings tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Settings"
+        }
+      },
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "93b954b3-1d52-4543-aceb-81cf58dc41cc",
+      "name": "Collect settings",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "settings"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "9a55f2c7-ecbb-4eef-84a7-65699f0b41ca",
+      "maxTries": 3,
+      "name": "Recalculate",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.settings)] }}"
+        },
+        "query": "SELECT recalculate_segments(now(), $1::jsonb) AS c"
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "afe6bc47-7b49-4719-95cf-04c06c982d7f",
+      "maxTries": 3,
+      "name": "Log segments",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-night', 'segments', $json.c.date, 'segments_recalculated', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "252d1d50-a9c2-43f4-91d9-f4202571db02",
+      "maxTries": 3,
+      "name": "VIP tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "date": "SERIAL_NUMBER",
+              "general": "UNFORMATTED_VALUE"
+            }
+          }
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "VIP players"
+        }
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b6fe117a-da99-4b3b-9d6f-8d4389766754",
+      "name": "Collect VIP rows",
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "vip_rows"
+      },
+      "position": [
+        1980,
+        0
+      ],
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "4252087d-c955-479a-8dd8-1f630625bdb7",
+      "maxTries": 3,
+      "name": "Sync contacts",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.vip_rows.filter((row) => String(row['Player ID'] ?? '').trim() !== ''))] }}"
+        },
+        "query": "SELECT vip_sync_contacts($1::jsonb) AS s"
+      },
+      "position": [
+        2200,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "78ba2023-be8b-447e-bf37-1a4294aa3e67",
+      "maxTries": 3,
+      "name": "Log synced",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-night', null, $json.s.updated + ' updated, ' + $json.s.ignored + ' ignored', 'vip_contacts_synced', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        2420,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "493e327c-0e5f-4f34-b412-f413b9179e9c",
+      "maxTries": 3,
+      "name": "VIP rows",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "largeNumbersOutput": "numbers"
+        },
+        "query": "SELECT coalesce(json_agg(t.tab_row ORDER BY t.ord), '[]') AS rows, count(*) AS n\nFROM vip_players_rows() WITH ORDINALITY AS t(tab_row, ord)"
+      },
+      "position": [
+        2640,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "6545da8d-e3e6-4b6b-8603-bb7098d400a0",
+      "maxTries": 3,
+      "name": "Clear VIP tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "clear": "wholeSheet",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "keepFirstRow": true,
+        "operation": "clear",
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "VIP players"
+        }
+      },
+      "position": [
+        2860,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "dc6771b5-d4b1-4f08-b3ea-89da327e7f69",
+      "name": "Any VIP players?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a640b8cb-0cb4-41f0-bb0b-6080bfe7cdc9",
+              "leftValue": "={{ $('VIP rows').first().json.n > 0 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        3080,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
+      "id": "544079db-7201-47f7-8544-fa4b83969bef",
+      "name": "Row fields",
+      "parameters": {
+        "jsCode": "// One item per row of the \"VIP players\" tab, its fields named after the\n// tab's headers: \"Write VIP tab\" puts each field in the column of its name.\nreturn $('VIP rows').first().json.rows.map((row) => ({ json: row }));\n"
+      },
+      "position": [
+        3300,
+        -100
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "googleApi": {
+          "id": "ckGoogleSheets01",
+          "name": "Google service account"
+        }
+      },
+      "id": "3c842ce4-d2f6-426d-a2a9-be7355bdc9f7",
+      "maxTries": 3,
+      "name": "Write VIP tab",
+      "parameters": {
+        "authentication": "serviceAccount",
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.s.players_sheet_id }}"
+        },
+        "operation": "append",
+        "options": {
+          "cellFormat": "RAW"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "VIP players"
+        }
+      },
+      "position": [
+        3520,
+        -100
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "executeOnce": true,
+      "id": "1648f092-60e1-44a3-bd44-d56754e62b49",
+      "maxTries": 3,
+      "name": "Log tab written",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-night', null, String($('VIP rows').first().json.n), 'vip_tab_written', 'ok', null] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+      },
+      "position": [
+        3740,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "settings": {
+    "errorWorkflow": "ckSystemErrAlert",
+    "executionOrder": "v1",
+    "timezone": "Europe/Chisinau"
+  }
+}

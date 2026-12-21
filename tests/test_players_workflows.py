@@ -2,7 +2,9 @@
 
 "Players · VIP level" raises a player's VIP level after a payment. The game
 reports the payment to its webhook, and the nightly "Players · Payment check"
-hands it the payments whose report was lost. Each test reads the workflow
+hands it the payments whose report was lost. "Players · Night" recalculates
+the segments of the day, takes in the VIP manager's edits of the "VIP players"
+tab and writes the tab anew from the database. Each test reads the workflow
 files, so it checks what ships: the settings, the retries, the Telegram
 escaping, no ids or keys in the files, the JavaScript of the nodes under
 Node.js (the run_js fixtures of tests/conftest.py) and the query of every
@@ -10,8 +12,10 @@ Postgres node on a test database, with the parameters the workflow gives it
 (run_node and query_parameters).
 """
 
+import csv
 import json
 import re
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -25,17 +29,23 @@ def load(file_name: str) -> dict:
 WORKFLOWS = {
     "players-vip.json": load("players-vip.json"),
     "players-payment-check.json": load("players-payment-check.json"),
+    "players-night.json": load("players-night.json"),
 }
 VIP = WORKFLOWS["players-vip.json"]
 CHECK = WORKFLOWS["players-payment-check.json"]
+NIGHT = WORKFLOWS["players-night.json"]
 VIP_NODES = {node["name"]: node for node in VIP["nodes"]}
 CHECK_NODES = {node["name"]: node for node in CHECK["nodes"]}
+NIGHT_NODES = {node["name"]: node for node in NIGHT["nodes"]}
 
+SHEETS = "n8n-nodes-base.googleSheets"
 RETRIED = {
     "n8n-nodes-base.postgres",
-    "n8n-nodes-base.googleSheets",
+    SHEETS,
     "n8n-nodes-base.telegram",
 }
+# The steps that write to the sheet; every other Google Sheets node reads a tab.
+SHEET_WRITERS = {"players-night.json": {"Clear VIP tab", "Write VIP tab"}}
 ESCAPE = ".replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')"
 IS_TRUE = {"operation": "true", "singleValue": True, "type": "boolean"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -126,21 +136,44 @@ def test_queries_get_their_values_as_parameters(file_name):
 
 
 @pytest.mark.parametrize("file_name", sorted(WORKFLOWS))
-def test_tabs_are_read_by_name_from_the_players_sheet(file_name):
-    workflow = WORKFLOWS[file_name]
-    for node in nodes_of(workflow, "n8n-nodes-base.googleSheets"):
+def test_tabs_are_found_by_name_in_the_players_sheet(file_name):
+    sheet_nodes = nodes_of(WORKFLOWS[file_name], SHEETS)
+    assert sheet_nodes
+    for node in sheet_nodes:
         assert node["credentials"] == {
             "googleApi": {"id": "ckGoogleSheets01", "name": "Google service account"}
         }
         parameters = node["parameters"]
         assert parameters["authentication"] == "serviceAccount"
-        assert "operation" not in parameters  # Get Row(s), the default
         assert parameters["documentId"] == {
             "__rl": True,
             "mode": "id",
             "value": "={{ $('Settings').first().json.s.players_sheet_id }}",
         }
         assert parameters["sheetName"]["mode"] == "name"
+
+
+@pytest.mark.parametrize("file_name", sorted(WORKFLOWS))
+def test_only_the_named_steps_write_to_the_sheet(file_name):
+    writers = {
+        node["name"]
+        for node in nodes_of(WORKFLOWS[file_name], SHEETS)
+        if "operation" in node["parameters"]  # Get Row(s), the default, has none
+    }
+    assert writers == SHEET_WRITERS.get(file_name, set())
+
+
+@pytest.mark.parametrize("file_name", sorted(WORKFLOWS))
+def test_each_tab_read_goes_on_when_empty_and_is_collected_into_one_list(file_name):
+    workflow = WORKFLOWS[file_name]
+    reads = [
+        node
+        for node in nodes_of(workflow, SHEETS)
+        if node["name"] not in SHEET_WRITERS.get(file_name, set())
+    ]
+    assert reads
+    for node in reads:
+        assert "operation" not in node["parameters"]  # Get Row(s), the default
         # An empty tab still goes on, and the database names the mistake.
         assert node["alwaysOutputData"] is True
         # The next node collects the rows into one list for the database.
@@ -178,7 +211,9 @@ def test_no_sheet_id_chat_id_or_key_in_the_file(file_name):
     assert "api.telegram.org" not in text
 
 
-@pytest.mark.parametrize("nodes", [VIP_NODES, CHECK_NODES], ids=["vip", "check"])
+@pytest.mark.parametrize(
+    "nodes", [VIP_NODES, CHECK_NODES, NIGHT_NODES], ids=["vip", "check", "night"]
+)
 def test_settings_come_from_app_settings(conn, run_node, nodes):
     conn.execute(
         "INSERT INTO app_settings (key, value) VALUES ('players_sheet_id', 'sheet-2')"
@@ -648,3 +683,321 @@ def test_a_missed_level_up_is_counted_and_handed_on(
     inputs = CHECK_NODES["Process"]["parameters"]["workflowInputs"]
     value = javascript(inputs["value"]["payment_id"])
     assert run_js(f"return ({value});", items=missed["rows"]) == latest
+
+
+# --- Players · Night ----------------------------------------------------------
+
+
+def template_header(file_name: str) -> list[str]:
+    """The header row of a tab, as its template in sheets/players/ has it."""
+    path = WORKFLOWS_DIR.parent / "sheets" / "players" / file_name
+    with path.open(encoding="utf-8", newline="") as handle:
+        return next(csv.reader(handle))
+
+
+def add_vip(conn, player_id: int, **columns) -> None:
+    """A row of the VIP manager's list."""
+    row = {
+        "player_id": player_id,
+        "manager": "Daria Ceban",
+        "assigned_at": "2026-12-01 10:00+00",
+        **columns,
+    }
+    names = ", ".join(row)
+    values = ", ".join(f"%({name})s" for name in row)
+    conn.execute(f"INSERT INTO vip_players ({names}) VALUES ({values})", row)
+
+
+def test_the_night_recalculates_then_takes_in_the_contacts_and_rewrites_the_tab():
+    assert (NIGHT["id"], NIGHT["name"]) == ("ckPlayersNightly", "Players · Night")
+    assert edges(NIGHT) == {
+        ("Every night at 03:00", 0, "Settings"),
+        ("Run now", 0, "Settings"),
+        ("Settings", 0, "Fresh data?"),
+        ("Fresh data?", 0, "Is fresh?"),
+        # Old game data: the admin hears it and nothing is recalculated.
+        ("Is fresh?", 1, "Telegram stale"),
+        ("Telegram stale", 0, "Log stale"),
+        ("Is fresh?", 0, "Settings tab"),
+        ("Settings tab", 0, "Collect settings"),
+        ("Collect settings", 0, "Recalculate"),
+        ("Recalculate", 0, "Log segments"),
+        # The VIP manager's edits reach the database before the tab is rewritten.
+        ("Log segments", 0, "VIP tab"),
+        ("VIP tab", 0, "Collect VIP rows"),
+        ("Collect VIP rows", 0, "Sync contacts"),
+        ("Sync contacts", 0, "Log synced"),
+        # The rows come first: if the database fails, the tab keeps its rows.
+        ("Log synced", 0, "VIP rows"),
+        ("VIP rows", 0, "Clear VIP tab"),
+        ("Clear VIP tab", 0, "Any VIP players?"),
+        ("Any VIP players?", 0, "Row fields"),
+        ("Row fields", 0, "Write VIP tab"),
+        ("Write VIP tab", 0, "Log tab written"),
+        # Nobody on the list: nothing to write, and the journal says 0.
+        ("Any VIP players?", 1, "Log tab written"),
+    }
+    named = {name for source, _, target in edges(NIGHT) for name in (source, target)}
+    assert named == set(NIGHT_NODES)
+    assert NIGHT_NODES["Every night at 03:00"]["parameters"] == {
+        "rule": {"interval": [{"expression": "0 3 * * *", "field": "cronExpression"}]}
+    }
+    assert NIGHT_NODES["Run now"]["parameters"] == {"inputSource": "passthrough"}
+
+
+def test_old_game_data_alerts_the_admin_instead(run_js):
+    assert condition(NIGHT_NODES["Is fresh?"]) == ("={{ $json.f.fresh }}", IS_TRUE, "")
+    parameters = NIGHT_NODES["Telegram stale"]["parameters"]
+    assert parameters["chatId"] == (
+        "={{ $('Settings').first().json.s.telegram_admin_chat_id }}"
+    )
+    text = javascript(parameters["text"])
+    fresh = {"f": {"fresh": False, "alert": "Players · Night: <no> data & more"}}
+    assert run_js(f"return ({text});", items=[fresh]) == (
+        "Players · Night: &lt;no&gt; data &amp; more"
+    )
+
+
+def test_fresh_data_is_a_session_in_the_last_36_hours(
+    conn, add_player, add_sessions, run_node, run_js
+):
+    node = NIGHT_NODES["Fresh data?"]
+    conn.execute("SET ROLE n8n_app")
+    [stale] = run_node(node)
+    assert stale["f"]["fresh"] is False
+    # What the admin reads, as "Telegram stale" sends it.
+    text = javascript(NIGHT_NODES["Telegram stale"]["parameters"]["text"])
+    assert run_js(f"return ({text});", items=[stale]) == (
+        "🚨 Automation alert · for admin\n"
+        "Players · Night: there is no game data. "
+        "Segments were not recalculated, so the campaigns wait.\n"
+        "Run make backfill or make live."
+    )
+    conn.execute("RESET ROLE")
+    add_sessions(add_player(), datetime.now(timezone.utc) - timedelta(hours=1))
+    conn.execute("SET ROLE n8n_app")
+    [fresh] = run_node(node)
+    assert (fresh["f"]["fresh"], fresh["f"]["alert"]) == (True, None)
+
+
+def test_recalculate_gets_the_settings_tab_under_the_field_its_aggregate_fills(
+    run_js,
+):
+    assert NIGHT_NODES["Settings tab"]["parameters"]["sheetName"]["value"] == "Settings"
+    field = NIGHT_NODES["Collect settings"]["parameters"]["destinationFieldName"]
+    expression = javascript(
+        NIGHT_NODES["Recalculate"]["parameters"]["options"]["queryReplacement"]
+    )
+    [settings] = run_js(
+        f"return ({expression});", items=[{field: [{"tab": "Settings"}]}]
+    )
+    assert json.loads(settings) == [{"tab": "Settings"}]
+
+
+def test_recalculate_writes_the_segments_of_the_studio_day(
+    conn, add_player, add_sessions, run_node, query_parameters, player_settings
+):
+    now = datetime.now(timezone.utc)
+    newcomer = add_player(nickname="FreshGear1", registered_at=now - timedelta(days=2))
+    add_sessions(newcomer, now - timedelta(hours=3))
+    sleeper = add_player(nickname="SleepyCog2", registered_at=now - timedelta(days=60))
+    add_sessions(sleeper, now - timedelta(days=20))
+    gone = add_player(nickname="GoneWolf3", registered_at=now - timedelta(days=90))
+    add_sessions(gone, now - timedelta(days=45))
+    conn.execute("SET ROLE n8n_app")
+    node = NIGHT_NODES["Recalculate"]
+    values = query_parameters(node, items=[{"settings": player_settings}])
+    [row] = run_node(node, *values)
+    [today] = conn.execute("SELECT studio_date(now())").fetchone()
+    assert (row["c"]["date"], row["c"]["players"]) == (today.isoformat(), 3)
+    assert row["c"]["stage"] == {
+        "new": 1,
+        "active": 0,
+        "at_risk": 0,
+        "sleeping": 1,
+        "churned": 1,
+    }
+    stages = conn.execute(
+        "SELECT p.nickname, s.stage FROM player_segments AS s "
+        "JOIN players AS p ON p.id = s.player_id "
+        "WHERE s.segment_date = %s ORDER BY p.nickname",
+        (today,),
+    ).fetchall()
+    assert stages == [
+        ("FreshGear1", "new"),
+        ("GoneWolf3", "churned"),
+        ("SleepyCog2", "sleeping"),
+    ]
+
+
+def test_the_vip_tab_is_read_with_dates_as_day_numbers():
+    parameters = NIGHT_NODES["VIP tab"]["parameters"]
+    assert parameters["sheetName"]["value"] == "VIP players"
+    # A date the VIP manager types becomes a date cell. As text it would come in
+    # the sheet's locale ("21/12/2026" in en_GB, "12/21/2026" in en_US); as a
+    # serial number it is the day itself. Numbers stay numbers, text stays text.
+    assert parameters["options"] == {
+        "outputFormatting": {
+            "values": {"general": "UNFORMATTED_VALUE", "date": "SERIAL_NUMBER"}
+        }
+    }
+
+
+def test_only_rows_with_a_player_id_go_to_the_sync(run_js):
+    [(_, _, collect)] = [edge for edge in edges(NIGHT) if edge[0] == "VIP tab"]
+    field = NIGHT_NODES[collect]["parameters"]["destinationFieldName"]
+    expression = javascript(
+        NIGHT_NODES["Sync contacts"]["parameters"]["options"]["queryReplacement"]
+    )
+    tab = [
+        {"Player ID": 17, "Nickname": "GoldenCog7", "Last contact": 46377},
+        {"Player ID": "", "Nickname": "", "Last contact": ""},  # an empty row
+        {"Player ID": "  ", "Nickname": "BrassDuke"},  # a blank id
+        {"Player ID": "18", "Nickname": "BrassDuke"},  # an id typed as text
+        {},  # a tab with only its header gives one empty item
+    ]
+    [rows] = run_js(f"return ({expression});", items=[{field: tab}])
+    # Blank rows are not counted as ignored: the journal shows real mistakes.
+    assert json.loads(rows) == [tab[0], tab[3]]
+
+
+def test_sync_contacts_takes_in_the_managers_edits(
+    conn, add_player, run_node, query_parameters
+):
+    golden = add_player(nickname="GoldenCog7")
+    brass = add_player(nickname="BrassDuke")
+    for player_id in (golden, brass):
+        add_vip(
+            conn, player_id, last_contact=date(2026, 12, 19), notes="Prefers Telegram"
+        )
+    # The tab as "VIP tab" reads it: n8n adds the row's number.
+    tab = [
+        # Typed by the VIP manager: a date cell, its serial number, 2026-12-21.
+        {
+            "row_number": 2,
+            "Player ID": golden,
+            "Nickname": "GoldenCog7",
+            "Last contact": 46377,
+            "Notes": "Called, all good",
+        },
+        # As the last Night wrote it: nothing new.
+        {
+            "row_number": 3,
+            "Player ID": brass,
+            "Nickname": "BrassDuke",
+            "Last contact": "2026-12-19",
+            "Notes": "Prefers Telegram",
+        },
+        # A typo: the row is ignored and the journal shows it.
+        {
+            "Player ID": brass,
+            "Nickname": "BrassDuke",
+            "Last contact": "yesterday",
+            "Notes": "",
+        },
+        {"Player ID": "", "Nickname": "", "Last contact": "", "Notes": ""},
+    ]
+    node = NIGHT_NODES["Sync contacts"]
+    field = NIGHT_NODES["Collect VIP rows"]["parameters"]["destinationFieldName"]
+    values = query_parameters(node, items=[{field: tab}])
+    conn.execute("SET ROLE n8n_app")
+    [row] = run_node(node, *values)
+    assert row["s"] == {"updated": 1, "ignored": 1}
+    stored = conn.execute(
+        "SELECT player_id, last_contact, notes FROM vip_players ORDER BY player_id"
+    ).fetchall()
+    assert stored == [
+        (golden, date(2026, 12, 21), "Called, all good"),
+        (brass, date(2026, 12, 19), "Prefers Telegram"),
+    ]
+
+
+def test_vip_rows_give_the_tab_in_order_and_their_number(
+    conn, add_player, add_payment, run_node
+):
+    node = NIGHT_NODES["VIP rows"]
+    conn.execute("SET ROLE n8n_app")
+    # One item even for an empty list: the journal still gets its 0.
+    assert run_node(node) == [{"rows": [], "n": 0}]
+    conn.execute("RESET ROLE")
+    copper = add_player(nickname="CopperKnight12", vip_level=1)
+    add_payment(copper, "2026-12-01 10:00+00", "19.99")
+    golden = add_player(nickname="GoldenCog7", vip_level=4)
+    add_payment(golden, "2026-12-02 10:00+00", "529.88")
+    for player_id in (copper, golden):
+        add_vip(conn, player_id)
+    conn.execute("SET ROLE n8n_app")
+    [row] = run_node(node)
+    assert row["n"] == 2
+    assert [tab_row["Nickname"] for tab_row in row["rows"]] == [
+        "GoldenCog7",
+        "CopperKnight12",
+    ]
+    # Each row is keyed by the tab's header, in its order: the write puts each
+    # field in the column of its name.
+    header = template_header("vip_players.csv")
+    assert [list(tab_row) for tab_row in row["rows"]] == [header, header]
+
+
+def test_each_row_becomes_an_item_and_no_rows_skip_the_write(run_js):
+    rows = [
+        {"Player ID": 7, "Nickname": "GoldenCog7", "Last contact": "2026-12-21"},
+        {"Player ID": 12, "Nickname": "CopperKnight12", "Last contact": ""},
+    ]
+    vip_rows = {"rows": rows, "n": 2}
+    code = NIGHT_NODES["Row fields"]["parameters"]["jsCode"]
+    out = run_js(code, items=[vip_rows], nodes={"VIP rows": vip_rows})
+    assert out == [{"json": row} for row in rows]
+    left, operator, _ = condition(NIGHT_NODES["Any VIP players?"])
+    assert operator == IS_TRUE
+    for n, any_rows in ((0, False), (1, True), (2, True)):
+        vip_rows = {"rows": rows[:n], "n": n}
+        assert (
+            run_js(
+                f"return ({javascript(left)});",
+                items=[vip_rows],
+                nodes={"VIP rows": vip_rows},
+            )
+            is any_rows
+        )
+
+
+def test_the_tab_is_cleared_below_its_header_then_written_from_the_database():
+    for name in ("VIP tab", "Clear VIP tab", "Write VIP tab"):
+        assert NIGHT_NODES[name]["parameters"]["sheetName"]["value"] == "VIP players"
+    clear = NIGHT_NODES["Clear VIP tab"]["parameters"]
+    assert (clear["operation"], clear["clear"], clear["keepFirstRow"]) == (
+        "clear",
+        "wholeSheet",
+        True,
+    )
+    write = NIGHT_NODES["Write VIP tab"]["parameters"]
+    assert write["operation"] == "append"
+    assert write["columns"]["mappingMode"] == "autoMapInputData"
+    # The cells get exactly what the database has: a nickname is never taken
+    # for a formula or a number, and the next night reads back what was written.
+    assert write["options"] == {"cellFormat": "RAW"}
+
+
+def test_each_step_of_the_night_goes_into_the_journal(conn, run_node, query_parameters):
+    written = {"success": True}
+    runs = [
+        ("Log stale", [{"ok": True}], {}),
+        ("Log segments", [{"c": {"date": "2026-12-22", "players": 13628}}], {}),
+        ("Log synced", [{"s": {"updated": 3, "ignored": 1}}], {}),
+        ("Log tab written", [written, written], {"VIP rows": {"rows": [], "n": 21}}),
+        ("Log tab written", [written], {"VIP rows": {"rows": [], "n": 0}}),
+    ]
+    conn.execute("SET ROLE n8n_app")
+    for name, items, nodes in runs:
+        node = NIGHT_NODES[name]
+        run_node(node, *query_parameters(node, items=items, nodes=nodes))
+    assert conn.execute(JOURNAL).fetchall() == [
+        ("players-night", None, None, "stale_data", "skipped", None),
+        ("players-night", "segments", "2026-12-22", "segments_recalculated", "ok", None),
+        ("players-night", None, "3 updated, 1 ignored", "vip_contacts_synced", "ok", None),
+        ("players-night", None, "21", "vip_tab_written", "ok", None),
+        ("players-night", None, "0", "vip_tab_written", "ok", None),
+    ]  # fmt: skip
+    # "Write VIP tab" passes each row on: the journal row is written once.
+    assert NIGHT_NODES["Log tab written"]["executeOnce"] is True
