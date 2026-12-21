@@ -51,6 +51,11 @@ WORKFLOW_FILES = {
     "ckPartnersDeadln": "partners-control.json",
     "ckPartnersDigest": "partners-digest.json",
     "ckPartnersResult": "partners-results.json",
+    "ckPlayersNightly": "players-night.json",
+    "ckPlayersPayChck": "players-payment-check.json",
+    "ckPlayersVipLevl": "players-vip.json",
+    "ckPlayersCampgns": "players-campaigns.json",
+    "ckPlayersDailyRs": "players-daily.json",
     "ckSystemErrAlert": "system-error-alert.json",
 }
 # Top-level fields that n8n rewrites on every save, import or publish, or that
@@ -147,6 +152,8 @@ def app_settings(env: dict[str, str]) -> dict[str, str]:
     return {
         "partners_sheet_id": env.get("PARTNERS_SHEET_ID", ""),
         "partners_applications_gid": env.get("PARTNERS_APPLICATIONS_GID", ""),
+        "players_sheet_id": env.get("PLAYERS_SHEET_ID", ""),
+        "players_vip_gid": env.get("PLAYERS_VIP_GID", ""),
         "telegram_team_chat_id": env.get("TELEGRAM_TEAM_CHAT_ID", ""),
         "telegram_admin_chat_id": env.get("TELEGRAM_ADMIN_CHAT_ID", ""),
         "ai_enabled": "true" if env.get("ANTHROPIC_API_KEY") else "false",
@@ -172,7 +179,8 @@ def build_credentials(
 ) -> list[dict]:
     """n8n credentials made from .env values, with fixed ids and names.
 
-    The first two are always there; the others appear once their values exist.
+    The database and the two webhook tokens are always there, and so is the
+    Claude key (see below); the bot and Google appear once their values exist.
     n8n encrypts the plain `data` objects on import.
     """
     credentials = [
@@ -194,6 +202,12 @@ def build_credentials(
             "name": "Partner intake token",
             "type": "httpHeaderAuth",
             "data": {"name": "X-Intake-Token", "value": env["PARTNER_INTAKE_TOKEN"]},
+        },
+        {
+            "id": "ckGameWebhook001",
+            "name": "Game webhook token",
+            "type": "httpHeaderAuth",
+            "data": {"name": "X-Game-Token", "value": env["GAME_WEBHOOK_TOKEN"]},
         },
     ]
     if env.get("TELEGRAM_BOT_TOKEN"):
@@ -281,6 +295,7 @@ def setup() -> None:
     env = read_env(ENV_PATH)
     password = require(env, "N8N_DB_PASSWORD")
     require(env, "PARTNER_INTAKE_TOKEN")
+    require(env, "GAME_WEBHOOK_TOKEN")
     settings = app_settings(env)
     with psycopg.connect(require(env, "GAME_DATABASE_URL")) as conn:
         try:

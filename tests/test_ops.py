@@ -34,6 +34,7 @@ ENV = {
     "POSTGRES_DB": "game",
     "N8N_DB_PASSWORD": "db-secret",
     "PARTNER_INTAKE_TOKEN": "intake-secret",
+    "GAME_WEBHOOK_TOKEN": "game-secret",
 }
 
 
@@ -261,7 +262,7 @@ def test_sync_stops_when_the_new_tunnel_does_not_connect(monkeypatch, tmp_path):
 
 
 def test_credentials_without_optional_values():
-    postgres, token, claude = build_credentials(ENV)
+    postgres, token, game, claude = build_credentials(ENV)
     assert (postgres["id"], postgres["name"], postgres["type"]) == (
         "ckPostgresGame01",
         "Game database (n8n_app)",
@@ -277,6 +278,13 @@ def test_credentials_without_optional_values():
     }
     assert (token["id"], token["type"]) == ("ckIntakeToken001", "httpHeaderAuth")
     assert token["data"] == {"name": "X-Intake-Token", "value": "intake-secret"}
+    # The game (make live) puts this secret into the X-Game-Token header.
+    assert game == {
+        "id": "ckGameWebhook001",
+        "name": "Game webhook token",
+        "type": "httpHeaderAuth",
+        "data": {"name": "X-Game-Token", "value": "game-secret"},
+    }
     # n8n refuses to publish a workflow whose credential does not exist, so the
     # Claude credential is always there; without a key it is empty and unused.
     assert claude == {
@@ -297,6 +305,7 @@ def test_credentials_appear_when_their_values_exist():
     assert list(credentials) == [
         "ckPostgresGame01",
         "ckIntakeToken001",
+        "ckGameWebhook001",
         "ckTelegramBot001",
         "ckGoogleSheets01",
         "ckAnthropicKey01",
@@ -315,6 +324,7 @@ def test_credentials_appear_when_their_values_exist():
     ] == [
         "ckPostgresGame01",
         "ckIntakeToken001",
+        "ckGameWebhook001",
         "ckAnthropicKey01",
     ]
 
@@ -359,11 +369,40 @@ def test_app_settings_switch_ai_on_with_a_key():
     assert settings == {
         "partners_sheet_id": "sheet-1",
         "partners_applications_gid": "",
+        "players_sheet_id": "",
+        "players_vip_gid": "",
         "telegram_team_chat_id": "",
         "telegram_admin_chat_id": "",
         "ai_enabled": "false",
     }
     assert app_settings({**ENV, "ANTHROPIC_API_KEY": "sk-test"})["ai_enabled"] == "true"
+
+
+def test_app_settings_carry_the_players_sheet():
+    env = {**ENV, "PLAYERS_SHEET_ID": "sheet-2", "PLAYERS_VIP_GID": "1234567"}
+    settings = app_settings(env)
+    assert (settings["players_sheet_id"], settings["players_vip_gid"]) == (
+        "sheet-2",
+        "1234567",
+    )
+
+
+@pytest.mark.parametrize("token", [None, "replace-with-a-random-string"])
+def test_setup_needs_the_game_webhook_token(monkeypatch, token):
+    # An .env from before the Players module has no GAME_WEBHOOK_TOKEN line.
+    env = {**ENV, "GAME_DATABASE_URL": "postgresql://nobody@127.0.0.1:9/nowhere"}
+    del env["GAME_WEBHOOK_TOKEN"]
+    if token is not None:
+        env["GAME_WEBHOOK_TOKEN"] = token
+    monkeypatch.setattr(n8n, "read_env", lambda path: env)
+
+    def connect(*args, **kwargs):
+        raise AssertionError("setup() must stop before it changes the database")
+
+    monkeypatch.setattr(n8n.psycopg, "connect", connect)
+    with pytest.raises(SystemExit) as stop:
+        n8n.setup()
+    assert stop.value.code == "Set GAME_WEBHOOK_TOKEN in .env first (see .env.example)."
 
 
 def test_setup_says_whether_ai_extraction_is_on():
@@ -437,6 +476,21 @@ def test_workflow_ids_are_fixed_and_files_match_them():
         workflow = json.loads(text)
         assert WORKFLOW_FILES[workflow["id"]] == path.name
         assert text == workflow_json(normalize_workflow(workflow)), path.name
+
+
+def test_players_workflows_have_their_fixed_ids():
+    players = {
+        workflow_id: name
+        for workflow_id, name in WORKFLOW_FILES.items()
+        if name.startswith("players-")
+    }
+    assert players == {
+        "ckPlayersNightly": "players-night.json",
+        "ckPlayersPayChck": "players-payment-check.json",
+        "ckPlayersVipLevl": "players-vip.json",
+        "ckPlayersCampgns": "players-campaigns.json",
+        "ckPlayersDailyRs": "players-daily.json",
+    }
 
 
 def workflow(workflow_id: str, calls: tuple[str, ...] = (), error_workflow="") -> dict:
