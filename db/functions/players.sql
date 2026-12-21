@@ -340,3 +340,254 @@ BEGIN
     RETURN v_counts;
 END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Campaigns at the player's local hour
+-- ---------------------------------------------------------------------------
+-- The 7-day limit and the 30 days of the whale task are 24-hour days:
+-- p_at - interval '7 days' would keep the clock time of the session's time
+-- zone, an hour off across a change of summer time, and n8n's session is not
+-- in UTC. The Days of favourite_pack are studio days (see plan_campaigns).
+
+-- A pack as players see it: 'crystals_medium' -> 'Crystals Medium'.
+CREATE OR REPLACE FUNCTION pack_name(p_pack text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT initcap(replace(p_pack, '_', ' '))
+$$;
+
+-- The pack a player bought most often (successful payments before p_at); on
+-- a tie the dearer one, then by name. NULL for a player who never paid.
+CREATE OR REPLACE FUNCTION favourite_pack(p_player_id bigint, p_at timestamptz) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT pack
+    FROM payments
+    WHERE player_id = p_player_id AND status = 'success' AND paid_at < p_at
+    GROUP BY pack
+    ORDER BY count(*) DESC, max(amount_gross) DESC, pack
+    LIMIT 1
+$$;
+
+-- Is the player in the control group of this campaign for this departure?
+-- A hash, not a random number: the same answer on every run, and nothing the
+-- player does changes it. hashtext() may be negative, hence the double modulo
+-- (abs() of -2^31 would overflow).
+CREATE OR REPLACE FUNCTION control_group(p_player_id bigint, p_campaign text,
+                                         p_cycle_key text, p_share numeric) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT ((hashtext(p_player_id::text || ':' || p_campaign || ':' || p_cycle_key)::bigint
+             % 100) + 100) % 100 < p_share
+$$;
+
+-- The task for the VIP manager about a whale at risk: who the player is, what
+-- they paid, when they last played. The last line links the "VIP players" tab
+-- once the sheet is set up.
+CREATE OR REPLACE FUNCTION whale_task_text(p_player_id bigint, p_at timestamptz,
+                                           p_manager text, p_churn_risk text) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT concat_ws(E'\n',
+        format('🐋 Whale at risk · for %s (VIP manager)', p_manager),
+        format('%s · %s · %s · %s', p.nickname, p.language, p.country,
+               CASE WHEN p.vip_level > 0 THEN 'VIP level ' || p.vip_level
+                    ELSE 'no VIP level yet' END),
+        format('Paid %s in 30 days, %s in all',
+               money_text(paid.last_30_days), money_text(paid.total)),
+        format('Last login %s ago. Churn risk: %s',
+               count_text(floor(extract(epoch FROM p_at - seen.at) / 86400)::bigint,
+                          'day', 'days'),
+               p_churn_risk),
+        'No push was sent: please reach out in person.',
+        'VIP players: ' || vip_tab_link())  -- NULL until the sheet is set up: no line
+    FROM players AS p
+    CROSS JOIN LATERAL (
+        SELECT sum(amount_gross) FILTER (WHERE paid_at >= p_at - 30 * interval '24 hours')
+                   AS last_30_days,
+               sum(amount_gross) AS total
+        FROM payments
+        WHERE player_id = p.id AND status = 'success' AND paid_at < p_at
+    ) AS paid
+    CROSS JOIN LATERAL (
+        SELECT coalesce(max(started_at), p.registered_at) AS at
+        FROM sessions
+        WHERE player_id = p.id AND started_at < p_at
+    ) AS seen
+    WHERE p.id = p_player_id
+$$;
+
+-- One run of the "Players · Campaigns" workflow: who gets which campaign now.
+-- Hourly (p_run_now false) it takes the players whose campaign hour
+-- (campaign_local_hour in their own time zone) began within the last hour;
+-- "Run now" takes everyone whose campaign hour has come today. Only players
+-- with a segment of the studio day are candidates, so before the Night has
+-- run nothing is planned. Each gets at most one campaign, the first that fits:
+--   whale_at_risk:  a whale with a high churn risk; a task for the VIP manager
+--                   instead of a push, and a row in the VIP manager's list;
+--   favourite_pack: a payer with pushes on whose last purchase was on a
+--                   studio day Days or more days ago; their most bought pack
+--                   at Offer % off;
+--   comeback_gift:  a sleeping non-payer with pushes on; Offer crystals.
+-- Nobody who played (or, for favourite_pack, bought) today, nobody who got a
+-- campaign message within message_gap_days, and each campaign once per
+-- departure (cycle_key). Only what happened before p_at counts, so the
+-- history can replay past days. control_share_pct % of the pushes become
+-- control rows: written, never sent. Returns the counts and the new whale
+-- tasks for Telegram.
+CREATE OR REPLACE FUNCTION plan_campaigns(p_at timestamptz, p_run_now boolean,
+                                          p_settings jsonb, p_campaigns jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_day       date := studio_date(p_at);
+    v_day_start timestamptz := v_day::timestamp AT TIME ZONE 'Europe/Chisinau';
+    v_hour      integer;
+    v_gap       interval;
+    v_share     numeric;
+    v_manager   text;
+    v_whale_on  boolean;
+    v_pack_on   boolean;
+    v_gift_on   boolean;
+    v_gift      numeric;
+    v_discount  numeric;
+    v_pack_days integer;
+    v_result    jsonb;
+BEGIN
+    -- An hourly run and a "Run now" never plan at the same time.
+    PERFORM pg_advisory_xact_lock(hashtext('plan_campaigns'));
+
+    v_hour := setting_number(p_settings, 'campaign_local_hour');
+    v_gap := setting_number(p_settings, 'message_gap_days') * interval '24 hours';
+    v_share := setting_number(p_settings, 'control_share_pct');
+    v_manager := setting_text(p_settings, 'vip_manager');
+    v_whale_on := campaign_enabled(p_campaigns, 'whale_at_risk');
+    v_pack_on := campaign_enabled(p_campaigns, 'favourite_pack');
+    v_gift_on := campaign_enabled(p_campaigns, 'comeback_gift');
+    -- The numbers of a campaign are read, and must be numbers, only while it is on.
+    IF v_gift_on THEN
+        v_gift := sheet_number('Campaigns tab, comeback_gift Offer',
+                               campaign_row(p_campaigns, 'comeback_gift') ->> 'Offer');
+    END IF;
+    IF v_pack_on THEN
+        v_discount := sheet_number('Campaigns tab, favourite_pack Offer',
+                                   campaign_row(p_campaigns, 'favourite_pack') ->> 'Offer');
+        v_pack_days := sheet_number('Campaigns tab, favourite_pack Days',
+                                    campaign_row(p_campaigns, 'favourite_pack') ->> 'Days');
+    END IF;
+
+    WITH due AS (
+        -- players whose campaign hour has come, with the segment of the day
+        SELECT p.id, p.language, p.push_enabled, p.registered_at,
+               s.stage, s.value_tier, s.churn_risk
+        FROM players AS p
+        JOIN player_segments AS s ON s.player_id = p.id AND s.segment_date = v_day
+        CROSS JOIN LATERAL (
+            SELECT (v_day + make_interval(hours => v_hour)) AT TIME ZONE p.timezone AS at
+        ) AS due_at
+        WHERE due_at.at <= p_at
+          AND (p_run_now OR due_at.at > p_at - interval '1 hour')
+    ), candidates AS (
+        -- the facts that decide, looked up only for players a campaign may fit
+        SELECT d.*,
+               coalesce(last.session_at, d.registered_at) AS last_seen,
+               coalesce(last.session_at >= v_day_start, false) AS played_today,
+               last.paid_at AS last_paid_at,
+               EXISTS (SELECT 1 FROM player_messages AS m
+                       WHERE m.player_id = d.id AND m.campaign <> 'vip_level_up'
+                         AND m.created_at > p_at - v_gap AND m.created_at <= p_at)
+                   AS messaged_lately
+        FROM due AS d
+        CROSS JOIN LATERAL (
+            SELECT (SELECT max(started_at) FROM sessions
+                    WHERE player_id = d.id AND started_at < p_at) AS session_at,
+                   (SELECT max(paid_at) FROM payments
+                    WHERE player_id = d.id AND status = 'success' AND paid_at < p_at) AS paid_at
+        ) AS last
+        WHERE (v_whale_on AND d.value_tier = 'whale' AND d.churn_risk = 'high')
+           OR (v_pack_on AND d.push_enabled AND d.value_tier IN ('payer', 'whale'))
+           OR (v_gift_on AND d.push_enabled AND d.stage = 'sleeping'
+               AND d.value_tier = 'non_payer')
+    ), fits AS (
+        -- every campaign a candidate fits, with the key of the departure
+        SELECT c.id, c.language, c.churn_risk, f.priority, f.campaign, f.cycle_key
+        FROM candidates AS c
+        CROSS JOIN LATERAL (VALUES
+            (1, 'whale_at_risk', to_char(studio_date(c.last_seen), 'YYYY-MM-DD'),
+             v_whale_on AND c.value_tier = 'whale' AND c.churn_risk = 'high'
+                 AND NOT c.played_today),
+            (2, 'favourite_pack', to_char(studio_date(c.last_paid_at), 'YYYY-MM-DD'),
+             v_pack_on AND c.push_enabled AND c.value_tier IN ('payer', 'whale')
+                 -- studio days: the answer holds all day, so a second run
+                 -- the same day adds nothing; and nothing bought today
+                 AND studio_date(c.last_paid_at) <= v_day - v_pack_days
+                 AND c.last_paid_at < v_day_start),
+            (3, 'comeback_gift', to_char(studio_date(c.last_seen), 'YYYY-MM-DD'),
+             v_gift_on AND c.push_enabled AND c.stage = 'sleeping'
+                 AND c.value_tier = 'non_payer' AND NOT c.played_today)
+        ) AS f (priority, campaign, cycle_key, fits)
+        WHERE f.fits
+          AND NOT c.messaged_lately
+          AND NOT EXISTS (SELECT 1 FROM player_messages AS m
+                          WHERE m.player_id = c.id AND m.campaign = f.campaign
+                            AND m.cycle_key = f.cycle_key)
+    ), chosen AS (
+        -- one campaign per player: the first that fits
+        SELECT DISTINCT ON (id) * FROM fits ORDER BY id, priority
+    ), planned AS (
+        SELECT ch.id, ch.campaign, ch.cycle_key,
+               ch.campaign <> 'whale_at_risk'
+                   AND control_group(ch.id, ch.campaign, ch.cycle_key, v_share) AS is_control,
+               -- the whale task is written for the VIP manager, in English
+               CASE WHEN ch.campaign = 'whale_at_risk' THEN 'en' ELSE ch.language END AS language,
+               CASE ch.campaign
+                   WHEN 'whale_at_risk' THEN
+                       whale_task_text(ch.id, p_at, v_manager, ch.churn_risk)
+                   WHEN 'favourite_pack' THEN
+                       campaign_text(p_campaigns, 'favourite_pack', ch.language,
+                                     jsonb_build_object('pack', pack_name(favourite_pack(ch.id, p_at)),
+                                                        'discount', v_discount))
+                   ELSE
+                       campaign_text(p_campaigns, 'comeback_gift', ch.language,
+                                     jsonb_build_object('gift', v_gift))
+               END AS body
+        FROM chosen AS ch
+    ), written AS (
+        INSERT INTO player_messages AS m
+            (player_id, campaign, cycle_key, channel, language, body, is_control, created_at)
+        SELECT id, campaign, cycle_key,
+               CASE WHEN campaign = 'whale_at_risk' THEN 'telegram_demo'
+                    WHEN is_control THEN 'none'
+                    ELSE 'push' END,
+               language, body, is_control, p_at
+        FROM planned
+        ON CONFLICT (player_id, campaign, cycle_key) DO NOTHING
+        RETURNING m.player_id, m.campaign, m.channel, m.body
+    ), assigned AS (
+        -- the whale joins the VIP manager's list; a VIP already there keeps their row
+        INSERT INTO vip_players (player_id, manager, assigned_at)
+        SELECT player_id, v_manager, p_at FROM written WHERE campaign = 'whale_at_risk'
+        ON CONFLICT (player_id) DO NOTHING
+    )
+    SELECT jsonb_build_object(
+        'ready', segments_ready(v_day),
+        'day', v_day,
+        'due', (SELECT count(*) FROM due),
+        'pushes', count(*) FILTER (WHERE w.channel = 'push'),
+        'control', count(*) FILTER (WHERE w.channel = 'none'),
+        'tasks', count(*) FILTER (WHERE w.channel = 'telegram_demo'),
+        'by_campaign', jsonb_build_object(
+            'comeback_gift', jsonb_build_object(
+                'push', count(*) FILTER (WHERE w.campaign = 'comeback_gift' AND w.channel = 'push'),
+                'control', count(*) FILTER (WHERE w.campaign = 'comeback_gift' AND w.channel = 'none')),
+            'favourite_pack', jsonb_build_object(
+                'push', count(*) FILTER (WHERE w.campaign = 'favourite_pack' AND w.channel = 'push'),
+                'control', count(*) FILTER (WHERE w.campaign = 'favourite_pack' AND w.channel = 'none')),
+            'whale_at_risk', jsonb_build_object(
+                'tasks', count(*) FILTER (WHERE w.campaign = 'whale_at_risk'))),
+        'whale_tasks', coalesce(
+            jsonb_agg(jsonb_build_object('player_id', w.player_id, 'nickname', p.nickname,
+                                         'text', w.body)
+                      ORDER BY w.player_id) FILTER (WHERE w.campaign = 'whale_at_risk'),
+            '[]'))
+    INTO v_result
+    FROM written AS w
+    JOIN players AS p ON p.id = w.player_id;
+    RETURN v_result;
+END
+$$;
