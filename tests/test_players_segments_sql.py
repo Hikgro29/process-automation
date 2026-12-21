@@ -97,6 +97,22 @@ def test_brass_duke_is_a_whale_at_risk(
     )
 
 
+@pytest.mark.parametrize("before, last_week", [(8, 1), (24, 3), (32, 4)])
+def test_exactly_half_is_never_a_drop(
+    conn, add_player, add_sessions, player_settings, before, last_week
+):
+    # 8 sessions in the 28 days before the last week are 2 a week, and 1 now
+    # is exactly half: no drop. Dividing first, 8 / 28 * 7 gives
+    # 2.00000000000000000003 in numeric, and 1 looked like less than half.
+    player = add_player(nickname="HalfAgain", registered_at=ago(60))
+    spread = (ago(7 + 28 * (i + 0.5) / before) for i in range(before))
+    recent = (ago(days, hours=2) for days in (1, 3, 5, 6)[:last_week])
+    add_sessions(player, *spread, *recent)
+    recalculate(conn, player_settings)
+    # The last session was a day ago: no gap signal either.
+    assert segments(conn)["HalfAgain"]["churn_risk"] == "low"
+
+
 def test_one_signal_is_medium_and_none_is_low(
     conn, add_player, add_sessions, player_settings
 ):

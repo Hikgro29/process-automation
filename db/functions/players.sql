@@ -201,12 +201,12 @@ BEGIN
     DELETE FROM player_segments WHERE segment_date = v_day;
 
     WITH registered AS (
-        -- days_before: the window before the last 7 days, 28 days at most,
+        -- seconds_before: the window before the last 7 days, 28 days at most,
         -- shorter for a player registered less than 35 days ago
         SELECT id, registered_at,
                registered_at > v_7_days_ago AS is_new,
                extract(epoch FROM v_7_days_ago - greatest(v_35_days_ago, registered_at))
-                   / 86400 AS days_before
+                   AS seconds_before
         FROM players
         WHERE registered_at <= p_at
     ), last_sessions AS (
@@ -239,10 +239,8 @@ BEGIN
                extract(epoch FROM p_at - coalesce(l.started_at, r.registered_at))
                    / 86400 AS days_away,
                coalesce(c.last_week, 0) AS last_week,
-               -- a shorter window before says nothing about his usual week
-               CASE WHEN r.days_before >= 7
-                    THEN coalesce(c.sessions_before, 0) / r.days_before * 7
-               END AS usual_week,
+               coalesce(c.sessions_before, 0) AS sessions_before,
+               r.seconds_before,
                g.days AS usual_gap
         FROM registered AS r
         LEFT JOIN last_sessions AS l ON l.player_id = r.id
@@ -259,8 +257,14 @@ BEGIN
         FROM activity AS a
         CROSS JOIN LATERAL (SELECT
             floor(a.days_away) AS inactive_days,
-            -- fewer than half of his usual week in the last 7 days
-            coalesce(a.last_week < a.usual_week / 2, false) AS drop_signal,
+            -- fewer than half of his usual week in the last 7 days. His usual
+            -- week is sessions_before * 7 * 86400 / seconds_before; compared
+            -- without dividing, because numeric division rounds (8 / 28 * 7 is
+            -- 2.00000000000000000003) and exactly half must not be a drop.
+            -- Less than a week before the last 7 days says nothing about him.
+            a.seconds_before >= 7 * 86400
+                AND a.last_week * 2 * a.seconds_before < a.sessions_before * 7 * 86400
+                AS drop_signal,
             -- away longer than two of his usual gaps, and 3 days at least
             a.days_away > greatest(2 * coalesce(a.usual_gap, 0), 3) AS gap_signal) AS s
     ), paid AS (                  -- successful payments, before the store fee
