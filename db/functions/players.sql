@@ -1129,7 +1129,7 @@ BEGIN
                     'row_number')  -- n8n adds the row's number in the sheet
     LIMIT 1;
     IF v_unknown IS NOT NULL THEN
-        RAISE EXCEPTION 'VIP players tab: unknown column "%" (rename it back: the columns are fixed)',
+        RAISE EXCEPTION 'VIP players tab: unknown column "%" (rename it back or move the data: the columns are fixed)',
             v_unknown;
     END IF;
     FOR v_row IN SELECT value FROM jsonb_array_elements(p_rows) LOOP

@@ -887,7 +887,7 @@ def test_sync_contacts_takes_in_the_managers_edits(
             "Player ID": brass,
             "Nickname": "BrassDuke",
             "Last contact": "yesterday",
-            "Notes": "Prefers Telegram",
+            "Notes": "Prefers Telegram, call after 18:00",
         },
         {"Player ID": "", "Nickname": "", "Last contact": "", "Notes": ""},
     ]
@@ -896,13 +896,13 @@ def test_sync_contacts_takes_in_the_managers_edits(
     values = query_parameters(node, items=[{field: tab}])
     conn.execute("SET ROLE n8n_app")
     [row] = run_node(node, *values)
-    assert row["s"] == {"updated": 1, "ignored": 1}
+    assert row["s"] == {"updated": 2, "ignored": 1}
     stored = conn.execute(
         "SELECT player_id, last_contact, notes FROM vip_players ORDER BY player_id"
     ).fetchall()
     assert stored == [
         (golden, date(2026, 12, 21), "Called, all good"),
-        (brass, date(2026, 12, 19), "Prefers Telegram"),
+        (brass, date(2026, 12, 19), "Prefers Telegram, call after 18:00"),
     ]
 
 
