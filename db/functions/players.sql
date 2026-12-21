@@ -128,3 +128,211 @@ CREATE OR REPLACE FUNCTION count_text(p_count bigint, p_one text, p_many text) R
 LANGUAGE sql IMMUTABLE AS $$
     SELECT p_count || ' ' || CASE WHEN p_count = 1 THEN p_one ELSE p_many END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Nightly recalculation: fresh data, then stage, value, RFM and churn risk
+-- ---------------------------------------------------------------------------
+
+-- Is the game data fresh? The Night asks first. The history of `make backfill`
+-- stops on its last day: without new sessions every player would soon look
+-- gone, and the morning campaigns would act on data that stopped coming.
+-- Fresh means a session in the last p_max_age; the alert is the admin's
+-- message when it is not.
+CREATE OR REPLACE FUNCTION game_data_fresh(p_at timestamptz DEFAULT now(),
+                                           p_max_age interval DEFAULT interval '36 hours')
+RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+    WITH last_session AS (
+        SELECT max(started_at) AS started_at FROM sessions WHERE started_at <= p_at
+    ), verdict AS (
+        SELECT started_at,
+               coalesce(started_at > p_at - p_max_age, false) AS fresh,
+               CASE WHEN started_at IS NULL THEN 'there is no game data'
+                    ELSE 'no new game data since ' || to_char(
+                        started_at AT TIME ZONE 'Europe/Chisinau', 'Mon FMDD, HH24:MI')
+               END AS problem
+        FROM last_session
+    )
+    SELECT jsonb_build_object(
+        'fresh', fresh,
+        'last_session_at', started_at,
+        'alert', CASE WHEN NOT fresh THEN
+                     E'🚨 Automation alert · for admin\n'
+                     || 'Players · Night: ' || problem || '. '
+                     || E'Segments were not recalculated, so the campaigns wait.\n'
+                     || 'Run make backfill or make live.'
+                 END)
+    FROM verdict
+$$;
+
+-- The segments of the studio day of p_at: one row per player registered by
+-- then. The day's rows are replaced, other days stay. Only what happened
+-- before p_at counts, so any past night can be recalculated.
+--   stage, first match: new (registered less than 7 days ago), churned (30+
+--     days without playing), sleeping (14+), at_risk (high churn risk), active;
+--   value_tier: whale (whale_usd_30d or more paid in 30 days), payer, non_payer;
+--   churn_risk, the player compared with himself; none for a new player
+--     (nothing to compare with yet) and for a churned one (already gone):
+--     drop: in the last 7 days fewer than half the sessions of his usual week
+--       in the 4 weeks before (since registration if later, 7 days at least);
+--     gap: away longer than two of his usual gaps between days with play
+--       (the median over 35 days), and at least 3 days;
+--     both signals high, one medium, none low;
+--   RFM, payers only: days since the last payment, payments and money in 90
+--     days, each scored 1-5 by percentile among the payers, then a group.
+-- Days are 24 hours: p_at - interval '7 days' would keep the clock time of the
+-- session's time zone, an hour off across a change of summer time, and n8n's
+-- session is not in UTC. Returns the counts of the day.
+CREATE OR REPLACE FUNCTION recalculate_segments(p_at timestamptz, p_settings jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_day         date        := studio_date(p_at);
+    v_whale_usd   numeric     := setting_number(p_settings, 'whale_usd_30d');
+    v_7_days_ago  timestamptz := p_at - 7 * interval '24 hours';
+    v_30_days_ago timestamptz := p_at - 30 * interval '24 hours';
+    v_35_days_ago timestamptz := p_at - 35 * interval '24 hours';
+    v_90_days_ago timestamptz := p_at - 90 * interval '24 hours';
+    v_counts      jsonb;
+BEGIN
+    -- One recalculation at a time: a second call waits for the first one, then
+    -- replaces its rows instead of failing on their primary key.
+    PERFORM pg_advisory_xact_lock(hashtext('recalculate_segments'));
+    DELETE FROM player_segments WHERE segment_date = v_day;
+
+    WITH registered AS (
+        -- days_before: the window before the last 7 days, 28 days at most,
+        -- shorter for a player registered less than 35 days ago
+        SELECT id, registered_at,
+               registered_at > v_7_days_ago AS is_new,
+               extract(epoch FROM v_7_days_ago - greatest(v_35_days_ago, registered_at))
+                   / 86400 AS days_before
+        FROM players
+        WHERE registered_at <= p_at
+    ), last_sessions AS (
+        SELECT player_id, max(started_at) AS started_at
+        FROM sessions
+        WHERE started_at < p_at
+        GROUP BY player_id
+    ), recent_sessions AS (       -- the 35 days the churn risk looks at
+        SELECT player_id, started_at
+        FROM sessions
+        WHERE started_at >= v_35_days_ago AND started_at < p_at
+    ), session_counts AS (
+        SELECT player_id,
+               count(*) FILTER (WHERE started_at >= v_7_days_ago) AS last_week,
+               count(*) FILTER (WHERE started_at < v_7_days_ago) AS sessions_before
+        FROM recent_sessions
+        GROUP BY player_id
+    ), play_days AS (             -- the UTC dates with a session
+        SELECT DISTINCT player_id, (started_at AT TIME ZONE 'UTC')::date AS day
+        FROM recent_sessions
+    ), usual_gaps AS (            -- the median of the days between two days with play
+        SELECT player_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS days
+        FROM (SELECT player_id, day - lag(day) OVER (PARTITION BY player_id ORDER BY day) AS gap
+              FROM play_days) AS gaps
+        WHERE gap IS NOT NULL     -- fewer than 2 days with play: no usual gap
+        GROUP BY player_id
+    ), activity AS (
+        SELECT r.id AS player_id, r.is_new,
+               -- days since the last session, or since registration
+               extract(epoch FROM p_at - coalesce(l.started_at, r.registered_at))
+                   / 86400 AS days_away,
+               coalesce(c.last_week, 0) AS last_week,
+               -- a shorter window before says nothing about his usual week
+               CASE WHEN r.days_before >= 7
+                    THEN coalesce(c.sessions_before, 0) / r.days_before * 7
+               END AS usual_week,
+               g.days AS usual_gap
+        FROM registered AS r
+        LEFT JOIN last_sessions AS l ON l.player_id = r.id
+        LEFT JOIN session_counts AS c ON c.player_id = r.id
+        LEFT JOIN usual_gaps AS g ON g.player_id = r.id
+    ), churn AS (
+        SELECT a.player_id, a.is_new, s.inactive_days,
+               CASE WHEN a.is_new THEN NULL               -- nothing to compare with yet
+                    WHEN s.inactive_days >= 30 THEN NULL  -- churned: already gone
+                    WHEN s.drop_signal AND s.gap_signal THEN 'high'
+                    WHEN s.drop_signal OR s.gap_signal THEN 'medium'
+                    ELSE 'low'
+               END AS churn_risk
+        FROM activity AS a
+        CROSS JOIN LATERAL (SELECT
+            floor(a.days_away) AS inactive_days,
+            -- fewer than half of his usual week in the last 7 days
+            coalesce(a.last_week < a.usual_week / 2, false) AS drop_signal,
+            -- away longer than two of his usual gaps, and 3 days at least
+            a.days_away > greatest(2 * coalesce(a.usual_gap, 0), 3) AS gap_signal) AS s
+    ), paid AS (                  -- successful payments, before the store fee
+        SELECT player_id,
+               floor(extract(epoch FROM p_at - max(paid_at)) / 86400) AS r_days,
+               coalesce(sum(amount_gross) FILTER (WHERE paid_at >= v_30_days_ago), 0) AS usd_30_days,
+               count(*) FILTER (WHERE paid_at >= v_90_days_ago) AS f,
+               coalesce(sum(amount_gross) FILTER (WHERE paid_at >= v_90_days_ago), 0) AS m
+        FROM payments
+        WHERE status = 'success' AND paid_at < p_at
+        GROUP BY player_id
+    ), payers AS (
+        -- RFM: the fifth of the payers a player is in, 1 + floor(5 x percent_rank),
+        -- and 5 for the top value; equal values share a rank, so a score.
+        -- Fewer days since the last payment is better.
+        SELECT player_id, usd_30_days,
+               least(5, 1 + floor(5 * percent_rank() OVER (ORDER BY r_days DESC))) AS r_score,
+               least(5, 1 + floor(5 * percent_rank() OVER (ORDER BY f))) AS f_score,
+               least(5, 1 + floor(5 * percent_rank() OVER (ORDER BY m))) AS m_score
+        FROM paid
+    ), written AS (
+        INSERT INTO player_segments (player_id, segment_date, stage, value_tier,
+                                     r_score, f_score, m_score, rfm_group, churn_risk)
+        SELECT c.player_id, v_day,
+               CASE WHEN c.is_new THEN 'new'
+                    WHEN c.inactive_days >= 30 THEN 'churned'
+                    WHEN c.inactive_days >= 14 THEN 'sleeping'
+                    WHEN c.churn_risk = 'high' THEN 'at_risk'
+                    ELSE 'active'
+               END,
+               CASE WHEN p.usd_30_days >= v_whale_usd THEN 'whale'
+                    WHEN p.player_id IS NOT NULL THEN 'payer'
+                    ELSE 'non_payer'
+               END,
+               p.r_score, p.f_score, p.m_score,
+               CASE WHEN p.player_id IS NULL THEN NULL
+                    WHEN p.r_score >= 4 AND p.f_score >= 4 THEN 'champions'
+                    WHEN p.r_score <= 2 AND p.f_score >= 3 THEN 'at_risk'
+                    WHEN p.f_score >= 4 THEN 'loyal'
+                    WHEN p.r_score <= 2 AND p.f_score <= 2 THEN 'hibernating'
+                    ELSE 'regular'
+               END,
+               c.churn_risk
+        FROM churn AS c
+        LEFT JOIN payers AS p ON p.player_id = c.player_id
+        RETURNING stage, value_tier, churn_risk, rfm_group
+    )
+    SELECT jsonb_build_object(
+        'date', v_day,
+        'players', count(*),
+        'stage', jsonb_build_object(
+            'new', count(*) FILTER (WHERE stage = 'new'),
+            'active', count(*) FILTER (WHERE stage = 'active'),
+            'at_risk', count(*) FILTER (WHERE stage = 'at_risk'),
+            'sleeping', count(*) FILTER (WHERE stage = 'sleeping'),
+            'churned', count(*) FILTER (WHERE stage = 'churned')),
+        'value_tier', jsonb_build_object(
+            'non_payer', count(*) FILTER (WHERE value_tier = 'non_payer'),
+            'payer', count(*) FILTER (WHERE value_tier = 'payer'),
+            'whale', count(*) FILTER (WHERE value_tier = 'whale')),
+        'churn_risk', jsonb_build_object(        -- new and churned players have none
+            'low', count(*) FILTER (WHERE churn_risk = 'low'),
+            'medium', count(*) FILTER (WHERE churn_risk = 'medium'),
+            'high', count(*) FILTER (WHERE churn_risk = 'high')),
+        'rfm_group', jsonb_build_object(         -- payers only
+            'champions', count(*) FILTER (WHERE rfm_group = 'champions'),
+            'loyal', count(*) FILTER (WHERE rfm_group = 'loyal'),
+            'at_risk', count(*) FILTER (WHERE rfm_group = 'at_risk'),
+            'hibernating', count(*) FILTER (WHERE rfm_group = 'hibernating'),
+            'regular', count(*) FILTER (WHERE rfm_group = 'regular')))
+    INTO v_counts
+    FROM written;
+    RETURN v_counts;
+END
+$$;
