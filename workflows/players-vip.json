@@ -102,6 +102,24 @@
         ]
       ]
     },
+    "Invalid via webhook?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Bad request",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Stop: bad payment id",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Level": {
       "main": [
         [
@@ -235,7 +253,7 @@
         [
           {
             "index": 0,
-            "node": "Bad request",
+            "node": "Invalid via webhook?",
             "type": "main"
           }
         ]
@@ -356,6 +374,39 @@
       "typeVersion": 2.4
     },
     {
+      "id": "862e60ea-b01d-4c29-a350-be8a56a8d67b",
+      "name": "Invalid via webhook?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "d551e6ed-aed4-4cc5-8999-8aab9d7248f3",
+              "leftValue": "={{ $('Payment id').first().json.via }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "webhook"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        250
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4
+    },
+    {
       "id": "ea5af1f4-7020-458f-875f-3918a4e58d94",
       "name": "Bad request",
       "parameters": {
@@ -366,11 +417,24 @@
         "responseBody": "={{ { error: 'payment_id must be a positive whole number' } }}"
       },
       "position": [
-        660,
+        880,
         200
       ],
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5
+    },
+    {
+      "id": "81084a83-160f-4a31-9540-aed870ef0b90",
+      "name": "Stop: bad payment id",
+      "parameters": {
+        "errorMessage": "={{ 'The payment check passed payment_id ' + JSON.stringify($('Payment id').first().json.payment_id) + ': not a positive whole number' }}"
+      },
+      "position": [
+        880,
+        350
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
     },
     {
       "credentials": {
@@ -641,7 +705,7 @@
           "responseCode": 200
         },
         "respondWith": "json",
-        "responseBody": "={{ $json.r }}"
+        "responseBody": "={{ Object.fromEntries(Object.entries($json.r).filter((entry) => ['found', 'changed', 'player_id', 'nickname', 'level', 'old_level', 'new_level', 'level_name', 'reward', 'total', 'push', 'new_vip'].includes(entry[0]))) }}"
       },
       "position": [
         2860,

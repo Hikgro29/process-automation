@@ -39,6 +39,22 @@ RETRIED = {
 ESCAPE = ".replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')"
 IS_TRUE = {"operation": "true", "singleValue": True, "type": "boolean"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# What the game hears about its payment: never the text for the VIP manager,
+# which links the sheet (the webhook is reachable from the internet).
+ANSWER_KEYS = {
+    "found",
+    "changed",
+    "player_id",
+    "nickname",
+    "level",
+    "old_level",
+    "new_level",
+    "level_name",
+    "reward",
+    "total",
+    "push",
+    "new_vip",
+}
 JOURNAL = (
     "SELECT workflow, entity_type, entity_id, action, result, error "
     "FROM automation_log ORDER BY id"
@@ -180,7 +196,10 @@ def test_vip_level_answers_the_game_before_it_writes_to_the_vip_manager():
         ("From payment check", 0, "Payment id"),
         ("Payment id", 0, "Valid?"),
         ("Valid?", 0, "Settings"),
-        ("Valid?", 1, "Bad request"),
+        # A bad id: 400 for the game; from the check the run fails and alerts.
+        ("Valid?", 1, "Invalid via webhook?"),
+        ("Invalid via webhook?", 0, "Bad request"),
+        ("Invalid via webhook?", 1, "Stop: bad payment id"),
         ("Settings", 0, "Levels tab"),
         ("Levels tab", 0, "Collect levels"),
         ("Collect levels", 0, "Campaigns tab"),
@@ -298,15 +317,60 @@ def test_the_game_hears_why_its_payment_was_not_taken(run_js, name, code, body):
     assert run_js(f"return ({javascript(parameters['responseBody'])});") == body
 
 
-def test_the_answer_is_the_result_of_the_level(run_js):
+def test_a_bad_payment_id_from_the_check_stops_the_run_with_its_reason(run_js):
+    # The check has nobody to answer: the run fails, so the admin gets an alert.
+    node = VIP_NODES["Stop: bad payment id"]
+    assert node["type"] == "n8n-nodes-base.stopAndError"
+    message = javascript(node["parameters"]["errorMessage"])
+    for payment_id, shown in (("abc", '"abc"'), (None, "null"), (1.5, "1.5")):
+        payment = {"payment_id": payment_id, "via": "check"}
+        assert run_js(f"return ({message});", nodes={"Payment id": payment}) == (
+            f"The payment check passed payment_id {shown}: not a positive whole number"
+        )
+
+
+@pytest.fixture
+def answer(run_js):
+    """The JSON the Answer node sends the game for a result of Level."""
     parameters = VIP_NODES["Answer"]["parameters"]
     assert (parameters["respondWith"], parameters["options"]) == (
         "json",
         {"responseCode": 200},
     )
-    r = {"found": True, "changed": False, "player_id": 7, "level": 2, "total": 59.98}
     body = javascript(parameters["responseBody"])
-    assert run_js(f"return ({body});", items=[{"r": r}]) == r
+
+    def run(r: dict) -> dict:
+        return run_js(f"return ({body});", items=[{"r": r}])
+
+    return run
+
+
+def test_the_answer_keeps_only_the_level_and_never_the_managers_text(answer):
+    everything = {key: 1 for key in ANSWER_KEYS | {"manager_text", "reason", "x"}}
+    assert set(answer(everything)) == ANSWER_KEYS
+    level_up = {
+        "found": True,
+        "changed": True,
+        "player_id": 7,
+        "nickname": "GoldenCog7",
+        "old_level": 3,
+        "new_level": 4,
+        "level_name": "4 Platinum",
+        "reward": 3000,
+        "total": 529.88,
+        "push": True,
+        "new_vip": True,
+        "manager_text": "👑 New VIP\nVIP players: https://docs.google.com/spreadsheets/d/x",
+    }
+    without_text = {
+        key: value for key, value in level_up.items() if key != "manager_text"
+    }
+    assert answer(level_up) == without_text
+    # Only the keys the result has.
+    no_change = {"found": True, "changed": False, "player_id": 7, "level": 4}
+    assert answer(no_change) == no_change
+    failed = {**no_change, "reason": "the payment is failed"}
+    assert answer(failed) == no_change
 
 
 def test_the_branches_follow_the_result_of_the_level():
@@ -316,7 +380,7 @@ def test_the_branches_follow_the_result_of_the_level():
     assert condition(VIP_NODES["New VIP?"]) == (new_vip, IS_TRUE, "")
     via = "={{ $('Payment id').first().json.via }}"
     equals = {"operation": "equals", "type": "string"}
-    for name in ("Via webhook?", "Unknown via webhook?"):
+    for name in ("Invalid via webhook?", "Via webhook?", "Unknown via webhook?"):
         assert condition(VIP_NODES[name]) == (via, equals, "webhook")
 
 
@@ -358,6 +422,35 @@ def level(run_node, query_parameters, vip_level_rows, campaign_rows, player_sett
     return run
 
 
+def test_each_tab_reaches_level_under_the_field_its_aggregate_fills(run_js):
+    tabs = {
+        "Levels tab": "VIP levels",
+        "Campaigns tab": "Campaigns",
+        "Settings tab": "Settings",
+    }
+    collected = {}
+    for name, tab in tabs.items():
+        assert VIP_NODES[name]["parameters"]["sheetName"]["value"] == tab
+        [(_, _, collect)] = [edge for edge in edges(VIP) if edge[0] == name]
+        field = VIP_NODES[collect]["parameters"]["destinationFieldName"]
+        collected[collect] = {field: [{"tab": tab}]}
+    expression = javascript(
+        VIP_NODES["Level"]["parameters"]["options"]["queryReplacement"]
+    )
+    values = run_js(
+        f"return ({expression});",
+        items=[collected["Collect settings"]],
+        nodes={"Payment id": {"payment_id": 7, "via": "webhook"}, **collected},
+    )
+    # vip_after_payment(payment, levels, campaigns, settings)
+    assert values[0] == 7
+    assert [json.loads(value) for value in values[1:]] == [
+        [{"tab": "VIP levels"}],
+        [{"tab": "Campaigns"}],
+        [{"tab": "Settings"}],
+    ]
+
+
 def almost_platinum(add_player, add_payment) -> tuple[int, int]:
     """GoldenCog7: $479.89 paid, VIP 3 Gold, then crystals_huge for $49.99.
 
@@ -379,7 +472,7 @@ def test_level_does_not_find_an_unknown_payment(conn, level):
     assert level(424242) == {"found": False, "changed": False, "payment_id": 424242}
 
 
-def test_level_raises_the_level_once(conn, add_player, add_payment, level):
+def test_level_raises_the_level_once(conn, add_player, add_payment, level, answer):
     player_id, payment_id = almost_platinum(add_player, add_payment)
     conn.execute("SET ROLE n8n_app")
     r = level(payment_id)
@@ -387,6 +480,10 @@ def test_level_raises_the_level_once(conn, add_player, add_payment, level):
     assert (r["old_level"], r["new_level"], r["reward"]) == (3, 4, 3000)
     assert r["new_vip"] is True
     assert r["manager_text"].startswith("👑 New VIP · for Daria Ceban (VIP manager)\n")
+    # The game hears everything but the text for the VIP manager.
+    assert answer(r) == {
+        key: value for key, value in r.items() if key != "manager_text"
+    }
     # The same payment reported again changes nothing.
     assert level(payment_id) == {
         "found": True,
@@ -444,7 +541,10 @@ def test_the_payment_check_hands_each_missed_level_up_to_vip_level():
         ("Collect levels", 0, "Missed"),
         ("Missed", 0, "Log missed"),
         ("Missed", 0, "Each payment"),
-        ("Each payment", 0, "Process"),
+        ("Each payment", 0, "One at a time"),
+        ("One at a time", 1, "Process"),
+        ("Process", 0, "Pause"),
+        ("Pause", 0, "One at a time"),
     }
     named = {name for source, _, target in edges(CHECK) for name in (source, target)}
     assert named == set(CHECK_NODES)
@@ -457,6 +557,40 @@ def test_the_payment_check_hands_each_missed_level_up_to_vip_level():
     }
     assert CHECK_NODES["Run now"]["parameters"] == {"inputSource": "passthrough"}
     assert CHECK_NODES["Each payment"]["parameters"]["fieldToSplitOut"] == "rows"
+
+
+def test_missed_payments_go_one_at_a_time_with_a_pause():
+    # A run of VIP level reads three tabs, two Google Sheets requests each.
+    # Google allows 60 reads a minute: 7 s apart, a backlog stays under it.
+    batches = CHECK_NODES["One at a time"]
+    assert (batches["type"], batches["typeVersion"]) == (
+        "n8n-nodes-base.splitInBatches",
+        3,
+    )
+    assert batches["parameters"] == {"batchSize": 1, "options": {}}
+    pause = CHECK_NODES["Pause"]
+    assert pause["type"] == "n8n-nodes-base.wait"
+    assert pause["parameters"] == {
+        "amount": 7,
+        "resume": "timeInterval",
+        "unit": "seconds",
+    }
+    # Output 0 ("done") leads nowhere: after the last payment the run ends.
+    assert {edge for edge in edges(CHECK) if edge[0] == "One at a time"} == {
+        ("One at a time", 1, "Process")
+    }
+
+
+def test_the_check_reads_the_levels_tab_under_the_field_missed_reads(run_js):
+    assert CHECK_NODES["Levels tab"]["parameters"]["sheetName"]["value"] == "VIP levels"
+    field = CHECK_NODES["Collect levels"]["parameters"]["destinationFieldName"]
+    expression = javascript(
+        CHECK_NODES["Missed"]["parameters"]["options"]["queryReplacement"]
+    )
+    [levels] = run_js(
+        f"return ({expression});", items=[{field: [{"tab": "VIP levels"}]}]
+    )
+    assert json.loads(levels) == [{"tab": "VIP levels"}]
 
 
 def test_each_payment_runs_vip_level_on_its_own_and_is_waited_for():

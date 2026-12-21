@@ -16,7 +16,7 @@
         [
           {
             "index": 0,
-            "node": "Process",
+            "node": "One at a time",
             "type": "main"
           }
         ]
@@ -55,6 +55,40 @@
           {
             "index": 0,
             "node": "Each payment",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "One at a time": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Process",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pause": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "One at a time",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Process": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
             "type": "main"
           }
         ]
@@ -259,6 +293,20 @@
       "typeVersion": 1.1
     },
     {
+      "id": "762884d5-a433-49b8-b442-e2b0906d35b4",
+      "name": "One at a time",
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        1320,
+        100
+      ],
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3
+    },
+    {
       "id": "ae86ab33-6db9-4d33-a488-f39e36baf9e7",
       "name": "Process",
       "parameters": {
@@ -294,11 +342,27 @@
         }
       },
       "position": [
-        1320,
-        100
+        1540,
+        200
       ],
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4
+    },
+    {
+      "id": "9d22a41a-0683-403d-87b5-e77826ac974b",
+      "name": "Pause",
+      "parameters": {
+        "amount": 7,
+        "resume": "timeInterval",
+        "unit": "seconds"
+      },
+      "position": [
+        1760,
+        200
+      ],
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.3,
+      "webhookId": "8e50f5e8-39a4-44a7-a58e-ce92eeda1b05"
     }
   ],
   "settings": {
