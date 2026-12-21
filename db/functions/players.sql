@@ -827,7 +827,7 @@ $$;
 -- one below it: a typo such as 50 for 500 would make a $50 payer Platinum.
 CREATE OR REPLACE FUNCTION vip_levels_checked(p_levels jsonb)
 RETURNS TABLE (level integer, name text, from_usd numeric, reward integer)
-LANGUAGE plpgsql IMMUTABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_row        record;
     v_where      text;
@@ -889,7 +889,7 @@ $$;
 -- The level a total of successful payments gives: the highest one whose
 -- "From, $" it reaches, 0 below the first.
 CREATE OR REPLACE FUNCTION vip_level_for(p_total numeric, p_levels jsonb) RETURNS integer
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT coalesce(max(l.level), 0)
     FROM vip_levels_checked(p_levels) AS l
     WHERE l.from_usd <= p_total
@@ -897,13 +897,13 @@ $$;
 
 -- A level for the texts: '4 Platinum'.
 CREATE OR REPLACE FUNCTION vip_level_name(p_level integer, p_levels jsonb) RETURNS text
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT l.level || ' ' || l.name FROM vip_levels_checked(p_levels) AS l WHERE l.level = p_level
 $$;
 
 -- The highest level: the players who reach it get the VIP manager.
 CREATE OR REPLACE FUNCTION vip_top_level(p_levels jsonb) RETURNS integer
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT max(l.level) FROM vip_levels_checked(p_levels) AS l
 $$;
 
@@ -911,7 +911,7 @@ $$;
 -- from 0 to 2 pays Bronze and Silver.
 CREATE OR REPLACE FUNCTION vip_reward(p_old_level integer, p_new_level integer, p_levels jsonb)
 RETURNS integer
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE AS $$
     SELECT coalesce(sum(l.reward), 0)::integer
     FROM vip_levels_checked(p_levels) AS l
     WHERE l.level > p_old_level AND l.level <= p_new_level
@@ -1094,9 +1094,10 @@ $$;
 -- A row counts only for a player on the list with the same nickname: after
 -- `make backfill` the ids belong to other players, and the old rows are
 -- ignored. Last contact is empty, 2026-12-20 (a time may follow), 20.12.2026,
--- or a number: a Sheets serial date, days since 1899-12-30. Anything else, or
--- a day that does not exist (31.02.2026), is not a date: the row is ignored
--- whole, so a typo cannot clear a contact. Notes are taken as written.
+-- or a number: a Sheets serial date, days since 1899-12-30. Anything else, a
+-- day that does not exist (31.02.2026), or a day before 2000 or after 2099,
+-- is not a date: the row is ignored whole, so a typo cannot clear or fake a
+-- contact. Notes are taken as written.
 -- Returns {updated, ignored}; a row with nothing new is neither.
 CREATE OR REPLACE FUNCTION vip_sync_contacts(p_rows jsonb) RETURNS jsonb
 LANGUAGE plpgsql AS $$
@@ -1130,6 +1131,11 @@ BEGIN
         EXCEPTION WHEN data_exception THEN  -- 31.02.2026 and the like
             v_is_date := false;
         END;
+        -- A date far from now is a typo, not a contact: 20122026 typed without
+        -- dots is the serial number of a day in the year 56992.
+        IF v_contact < date '2000-01-01' OR v_contact >= date '2100-01-01' THEN
+            v_is_date := false;
+        END IF;
         v_notes := coalesce(v_row ->> 'Notes', '');
 
         IF NOT v_is_date OR NOT EXISTS (

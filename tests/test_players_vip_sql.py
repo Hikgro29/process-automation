@@ -179,6 +179,22 @@ def test_a_levels_tab_without_levels_is_a_mistake(conn):
         one(conn, "SELECT vip_level_for(100, %s)", Jsonb(empty))
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        "vip_level_for(100, %s::jsonb)",
+        "vip_level_name(1, %s::jsonb)",
+        "vip_top_level(%s::jsonb)",
+        "vip_reward(0, 1, %s::jsonb)",
+    ],
+)
+def test_a_broken_levels_tab_raises_nothing_in_a_branch_that_never_runs(conn, call):
+    # The tab comes as a constant, as from an n8n query parameter: an IMMUTABLE
+    # function would be evaluated while planning, even in this dead branch.
+    query = f"SELECT CASE WHEN g > 100 THEN {call} END FROM generate_series(1, 3) AS g"
+    assert rows(conn, query, "[]") == [(None,), (None,), (None,)]
+
+
 def test_golden_cog_reaches_platinum(conn, add_player, add_payment, after_payment):
     golden, payment = almost_platinum(add_player, add_payment)
     add_payment(golden, NOW - timedelta(minutes=6), "49.99", status="failed")
@@ -518,6 +534,24 @@ def test_a_contact_date_comes_in_any_form_the_sheet_gives(
     assert sync(conn, [row]) == {"updated": 1, "ignored": 0}
     stored = conn.execute("SELECT last_contact, notes FROM vip_players").fetchone()
     assert stored == (contact, "Called, all good")
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        20122026,  # a date typed without dots: as a serial number, the year 56992
+        2,  # 1900-01-01
+        "1999-12-31",
+        "2100-01-01",
+        "01.01.1999",
+    ],
+)
+def test_a_contact_date_outside_reason_is_ignored(conn, add_player, cell):
+    golden = add_player(nickname="GoldenCog7")
+    add_vip(conn, golden, NOW - timedelta(days=30), last_contact=date(2026, 12, 1))
+    row = {"Player ID": golden, "Nickname": "GoldenCog7", "Last contact": cell}
+    assert sync(conn, [row]) == {"updated": 0, "ignored": 1}
+    assert one(conn, "SELECT last_contact FROM vip_players") == date(2026, 12, 1)
 
 
 def test_rows_that_do_not_fit_the_list_are_ignored(conn, add_player):
