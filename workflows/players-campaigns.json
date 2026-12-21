@@ -55,6 +55,17 @@
         ]
       ]
     },
+    "Log task failed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pause",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Log task sent": {
       "main": [
         [
@@ -79,7 +90,13 @@
     },
     "One at a time": {
       "main": [
-        [],
+        [
+          {
+            "index": 0,
+            "node": "Stop if any failed",
+            "type": "main"
+          }
+        ],
         [
           {
             "index": 0,
@@ -173,6 +190,13 @@
           {
             "index": 0,
             "node": "Log task sent",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Log task failed",
             "type": "main"
           }
         ]
@@ -533,6 +557,19 @@
       "typeVersion": 3
     },
     {
+      "id": "af97dde0-39b9-4156-b435-fa30e0ba007a",
+      "name": "Stop if any failed",
+      "parameters": {
+        "jsCode": "// All whale tasks are done. A task that Telegram did not take after 3 tries\n// is logged as \"whale_task_failed\". It is not sent again: plan_campaigns\n// saved it before Telegram, so the next run counts it as done. This run then\n// ends in an error, so the failure shows.\nconst actions = $input.all().map((item) => item.json.action);\nconst all = actions.length;\nconst failed = actions.filter((action) => action === 'whale_task_failed').length;\nif (failed > 0) {\n  throw new Error(\n    `${failed} of ${all} whale tasks could not be sent to Telegram after 3 tries. ` +\n      'The tasks are saved and are not sent again: the VIP players tab shows them as \"Open task\" after the next Night. ' +\n      'Tell the VIP manager by hand; the reasons are in automation_log.',\n  );\n}\nreturn [{ json: { sent: all } }];\n"
+      },
+      "position": [
+        2420,
+        -50
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
       "credentials": {
         "telegramApi": {
           "id": "ckTelegramBot001",
@@ -542,6 +579,7 @@
       "id": "c1d520f6-4d54-4f18-85c1-f243cfbce42d",
       "maxTries": 3,
       "name": "Telegram task",
+      "onError": "continueErrorOutput",
       "parameters": {
         "additionalFields": {
           "appendAttribution": false,
@@ -553,7 +591,7 @@
       },
       "position": [
         2420,
-        200
+        250
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.telegram",
@@ -576,11 +614,37 @@
         "options": {
           "queryReplacement": "={{ ['players-campaigns', 'player', String($('One at a time').item.json.player_id), 'whale_task_sent', 'ok', null] }}"
         },
-        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)"
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
       },
       "position": [
         2640,
-        200
+        150
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "waitBetweenTries": 2000
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "ckPostgresGame01",
+          "name": "Game database (n8n_app)"
+        }
+      },
+      "id": "cc539098-3860-43f7-8550-c9dc050b38ef",
+      "maxTries": 3,
+      "name": "Log task failed",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "queryReplacement": "={{ ['players-campaigns', 'player', String($('One at a time').item.json.player_id), 'whale_task_failed', 'error', String($json.error || 'unknown error').replace(/bot\\d+:[\\w-]+/g, 'bot<token>')] }}"
+        },
+        "query": "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result, error)\nVALUES ($1, $2, $3, $4, $5, $6)\nRETURNING action"
+      },
+      "position": [
+        2640,
+        350
       ],
       "retryOnFail": true,
       "type": "n8n-nodes-base.postgres",
@@ -591,13 +655,13 @@
       "id": "922a7208-9db3-4dc2-a964-ad7d8834f185",
       "name": "Pause",
       "parameters": {
-        "amount": 1,
+        "amount": 3.1,
         "resume": "timeInterval",
         "unit": "seconds"
       },
       "position": [
         2860,
-        200
+        250
       ],
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.3,

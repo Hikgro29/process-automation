@@ -1079,8 +1079,13 @@ def test_campaigns_are_planned_every_hour_and_each_whale_task_is_sent():
         ("Whale tasks", 0, "One at a time"),
         ("One at a time", 1, "Telegram task"),
         ("Telegram task", 0, "Log task sent"),
+        # Telegram refused the task even after 3 tries: the journal says so.
+        ("Telegram task", 1, "Log task failed"),
         ("Log task sent", 0, "Pause"),
+        ("Log task failed", 0, "Pause"),
         ("Pause", 0, "One at a time"),
+        # All tasks done: the run fails if Telegram refused any of them.
+        ("One at a time", 0, "Stop if any failed"),
     }
     named = {
         name for source, _, target in edges(CAMPAIGNS) for name in (source, target)
@@ -1261,16 +1266,36 @@ def test_whale_tasks_go_one_at_a_time_with_a_pause():
         3,
     )
     assert batches["parameters"] == {"batchSize": 1, "options": {}}
+    # Telegram takes at most 20 messages a minute in a group: 60 / 20 = 3 s,
+    # and 0.1 s to spare, as the reminders of stage 2 wait.
     pause = CAMPAIGN_NODES["Pause"]
     assert pause["type"] == "n8n-nodes-base.wait"
     assert pause["parameters"] == {
-        "amount": 1,
+        "amount": 3.1,
         "resume": "timeInterval",
         "unit": "seconds",
     }
-    # Output 0 ("done") leads nowhere: after the last task the run ends.
+    # Output 1 sends the next task; output 0 ("done") comes after the last one.
     assert {edge for edge in edges(CAMPAIGNS) if edge[0] == "One at a time"} == {
-        ("One at a time", 1, "Telegram task")
+        ("One at a time", 0, "Stop if any failed"),
+        ("One at a time", 1, "Telegram task"),
+    }
+
+
+def test_a_task_telegram_refuses_is_logged_and_the_next_task_goes_on():
+    # After its 3 tries the task leaves through the error output instead of
+    # stopping the run, so the tasks after it are still sent.
+    assert CAMPAIGN_NODES["Telegram task"]["onError"] == "continueErrorOutput"
+    assert {edge for edge in edges(CAMPAIGNS) if edge[0] == "Telegram task"} == {
+        ("Telegram task", 0, "Log task sent"),
+        ("Telegram task", 1, "Log task failed"),
+    }
+    for name in ("Log task sent", "Log task failed"):
+        assert {edge for edge in edges(CAMPAIGNS) if edge[0] == name} == {
+            (name, 0, "Pause")
+        }
+    assert {edge for edge in edges(CAMPAIGNS) if edge[0] == "Pause"} == {
+        ("Pause", 0, "One at a time")
     }
 
 
@@ -1288,11 +1313,76 @@ def test_each_outcome_of_a_campaign_run_goes_into_the_journal(
         ("Log task sent", [answer], {"One at a time": task}),
     ]
     conn.execute("SET ROLE n8n_app")
+    returned = {}
     for name, items, nodes in runs:
         node = CAMPAIGN_NODES[name]
-        run_node(node, *query_parameters(node, items=items, nodes=nodes))
+        values = query_parameters(node, items=items, nodes=nodes)
+        returned[name] = run_node(node, *values)
     assert conn.execute(JOURNAL).fetchall() == [
         ("players-campaigns", None, day, "campaigns_waiting", "skipped", None),
         ("players-campaigns", None, day, "campaigns_planned", "ok", None),
         ("players-campaigns", "player", "17", "whale_task_sent", "ok", None),
+    ]
+    # The action goes back to "One at a time": "Stop if any failed" counts them.
+    assert returned["Log task sent"] == [{"action": "whale_task_sent"}]
+
+
+def test_a_task_telegram_refused_is_logged_without_the_bot_token(
+    conn, run_node, query_parameters
+):
+    node = CAMPAIGN_NODES["Log task failed"]
+    task = {"player_id": 17, "nickname": "BrassDuke", "text": "🐋 Whale at risk"}
+    # The error output of "Telegram task" gives the task with Telegram's error.
+    refused = {
+        **task,
+        "error": "Request to https://api.telegram.org/bot123456:ABC-def_g/sendMessage "
+        "failed: Bad Request: chat not found",
+    }
+    conn.execute("SET ROLE n8n_app")
+    values = query_parameters(node, items=[refused], nodes={"One at a time": task})
+    assert run_node(node, *values) == [{"action": "whale_task_failed"}]
+    assert conn.execute(JOURNAL).fetchall() == [
+        (
+            "players-campaigns",
+            "player",
+            "17",
+            "whale_task_failed",
+            "error",
+            "Request to https://api.telegram.org/bot<token>/sendMessage "
+            "failed: Bad Request: chat not found",
+        )
+    ]
+    # An error without a text is still logged.
+    [*_, error] = query_parameters(node, items=[task], nodes={"One at a time": task})
+    assert error == "unknown error"
+
+
+@pytest.fixture
+def stop_if_any_failed(run_js):
+    """What "Stop if any failed" does with the actions the loop brought back:
+    its output, or {"thrown": the message} when it stops the run."""
+    node = CAMPAIGN_NODES["Stop if any failed"]
+    assert node["type"] == "n8n-nodes-base.code"
+    code = node["parameters"]["jsCode"]
+
+    def run(*actions: str):
+        caught = (
+            f"try {{\n{code}\n}} catch (error) {{\n"
+            "  return { thrown: error.message };\n}"
+        )
+        return run_js(caught, items=[{"action": action} for action in actions])
+
+    return run
+
+
+def test_the_run_ends_in_an_error_if_telegram_refused_a_task(stop_if_any_failed):
+    assert stop_if_any_failed("whale_task_sent", "whale_task_failed") == {
+        "thrown": "1 of 2 whale tasks could not be sent to Telegram after 3 tries. "
+        "The tasks are saved and are not sent again: the VIP players tab shows "
+        'them as "Open task" after the next Night. Tell the VIP manager by hand; '
+        "the reasons are in automation_log."
+    }
+    # All sent: the run ends quietly.
+    assert stop_if_any_failed("whale_task_sent", "whale_task_sent") == [
+        {"json": {"sent": 2}}
     ]
