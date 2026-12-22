@@ -8,7 +8,7 @@ Creators (bloggers and streamers) ask the studio for partnerships: a sponsored v
 
 It runs on **n8n** (8 workflows), **PostgreSQL** (every rule is an SQL function covered by tests), **Google Sheets** (the CRM the team works in), **Telegram** (the studio bot and the team's notifications) and the **Claude API** (reading free-text applications).
 
-The design rule: the database computes, n8n connects. Deduplication, scoring, routing and deadlines are SQL functions in one file, covered by pytest tests. n8n calls them and moves data between the sheet, Telegram and Claude; its own steps only choose a branch, shape a request or format a message. So the logic lives in one place, it is tested instead of clicked through, and the workflows stay plain JSON that is easy to review in git.
+The design rule: the database computes, n8n connects. Deduplication, scoring, routing and deadlines are SQL functions in one file, covered by pytest tests. n8n calls them and moves data between the sheet, Telegram and Claude; its own nodes check the input, choose a branch, build queries and requests, and format messages. So the logic lives in one place, it is tested instead of clicked through, and the workflows stay plain JSON that is easy to review in git.
 
 **Contents:** [Problem](#problem) · [How it works](#how-it-works) · [Deduplication](#deduplication) · [Scoring and routing](#scoring-and-routing) · [Deadlines](#deadlines) · [AI](#ai) · [Failures](#failures) · [Workflows as code](#workflows-as-code) · [Security](#security) · [Data](#data) · [Run the demos](#run-the-demos)
 
@@ -52,7 +52,7 @@ SteamWarden is a YouTube creator with 120,000 subscribers, a Russian-speaking au
    Open row: https://docs.google.com/spreadsheets/d/<sheet id>/edit#gid=0&range=A614
    ```
 
-Each step adds a line to the journal, the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls. Claude adds about 2 seconds to a free-text application.
+The important steps add a line to the journal, the `automation_log` table. In the demo runs, processing took 4.5 to 7 seconds per application, mostly Google Sheets calls. Claude adds about 2 seconds to a free-text application.
 
 Then SteamWarden writes again: through Discord, then by email. His Discord message links to `https://www.youtube.com/@SteamWarden/featured`, which gives the same key, so both messages join the same row: `Applications` becomes 3 and `Channels` becomes `form, discord, email`. Irina gets two short notes instead of two new leads:
 
@@ -134,7 +134,7 @@ The studio bot takes applications in private chats only. It thanks the sender in
 
 ![Partners · Dispatch in the n8n editor](img/partners-dispatch.png)
 
-**Partners · Process application.** The main workflow, one application per run: the fields (Claude reads free text), deduplication, score, manager, the CRM row, then the hot alert, the "wrote again" note or a place in the morning digest. Each step adds a line to the journal.
+**Partners · Process application.** The main workflow, one application per run: the fields (Claude reads free text), deduplication, score, manager, the CRM row, then the hot alert, the "wrote again" note or a place in the morning digest. Its important steps add a line to the journal.
 
 ![Partners · Process application in the n8n editor](img/partners-process.png)
 
@@ -279,7 +279,7 @@ Free-text applications from Telegram, Discord and email say things like "120k su
 - **Check the values.** A schema guarantees the shape, not the truth. So SQL checks the values again: `validate_ai_fields()` cleans them with the same rules as a form (types, the platform list, links, country codes).
 - **Merge both readings.** `merge_extracted()` combines Claude's fields with the rules' fields: where Claude found a value, it wins; elsewhere the rules' value stays. The flag `manual_review` drops, unless the link and the nickname are both still unknown.
 - **AI extracts, rules decide.** Claude never scores or routes. The same SQL rules score every application, whoever read it.
-- **When it fails.** A refusal, a cut-off answer (`max_tokens`), broken JSON, an answer with nothing usable, or an HTTP error after 3 tries 5 seconds apart: the application goes on with the fields the rules found and the flag `manual_review`, and the journal gets `ai_failed` with the reason. Nothing is lost. The parsed fields are saved with the inbox row, and once they are saved, a retry of the application does not call Claude again.
+- **When it fails.** A refusal, a cut-off answer (`max_tokens`), broken JSON, an answer with nothing usable, or an HTTP error after 3 tries 5 seconds apart: the application goes on with the fields the rules found and the flag `manual_review`, and the journal gets `ai_failed` with the reason. The application is not lost. The parsed fields are saved with the inbox row, and once they are saved, a retry of the application does not call Claude again.
 - **Who notices.** When Claude cannot be reached (the request failed after 3 tries), the first such failure in 24 hours sends the admin one alert:
 
   ```
@@ -296,10 +296,10 @@ Free-text applications from Telegram, Discord and email say things like "120k su
 
 ## Failures
 
-The rule: save first, then process; retry; alert once; lose nothing.
+The rule: save first, then process; retry; one alert per failure, not one per retry; what was accepted is not lost.
 
 - **Save first.** Both intakes write the application to `partner_inbox` before any processing. The same message sent twice (same channel, same message id) is stored once: the webhook answers `duplicate: true`, so a sender may safely retry.
-- **Retry a step.** Every database, Google Sheets and Telegram node tries 3 times, 2 seconds apart.
+- **Retry a step.** Every database, Google Sheets and Telegram node makes up to 3 tries, 2 seconds apart.
 - **Retry the application.** If processing still fails, the dispatcher marks the application `failed` with the error and puts it back in the queue. It is tried again after 1 minute, then after 2, then 3, up to 10 attempts in all. An application stuck in `processing` for 10 minutes (its run died halfway) is taken again too. Before each application, the run renews the claims of the rest of its batch, so a slow batch is not taken twice (Claude alone may take 3 tries of 60 seconds for one application). Retries are safe: an application is registered once, its saved fields are reused, and its sheet row is found by `Partner ID` and updated, not added twice. Only a message may repeat (see [Known limits](#known-limits)).
 - **Alert once.** When an application fails, the admin gets one Telegram message, not one per retry. n8n tells the dispatcher only the error message, not the node that failed. So the alert names the step after the last one in the journal. After the sheet row it names the step of the partner's path where a failure is most likely: "Telegram hot" for a new hot partner, "Telegram repeat" for a repeat, and "Find row", the Google Sheets lookup, for a new partner who waits for the digest. The link opens the failed run in the editor, which shows the exact node. In the failure of `make demo-partner-outage` below, the journal of the new hot partner ends with `sheet_upserted`:
 
@@ -358,15 +358,15 @@ partner-outage: PASS (5 checks)
 
 ### Known limits
 
-- **Messages to the bot sent while the tunnel is down are lost.** The quick tunnel gets a new address every time it starts. When n8n registers the bot's webhook at the new address, it asks Telegram to drop the updates that are still waiting. Applications that already reached the inbox are never lost. A production setup uses a fixed address, such as a named Cloudflare tunnel on its own domain or a fixed ngrok domain: the webhook then stays the same, and Telegram delivers the waiting messages (it keeps them for up to 24 hours).
+- **Messages to the bot sent while the tunnel is down are lost.** The quick tunnel gets a new address every time it starts. When n8n registers the bot's webhook at the new address, it asks Telegram to drop the updates that are still waiting. What already reached the inbox is not lost. A production setup uses a fixed address, such as a named Cloudflare tunnel on its own domain or a fixed ngrok domain: the webhook then stays the same, and Telegram delivers the waiting messages (it keeps them for up to 24 hours).
 - **Without a working tunnel, the bot gets no messages.** Telegram accepts a webhook only at an https address ("Bad Request: bad webhook: An HTTPS URL must be provided for webhook"), so without the tunnel the bot's trigger does not start: `docker compose logs n8n` shows "Workflow partially published; some triggers failed to activate", and n8n keeps retrying on its own. If the bot had a webhook from an earlier tunnel, the deploy removes it. The other seven workflows start, the intake webhook of the demos included. `make n8n-deploy` only marks the workflows as published and cannot see this, so at the end it asks Telegram where the bot's messages go and prints a warning if not to the tunnel. The fix is `make tunnel`, then `make n8n-deploy`.
 - **A quick tunnel can die.** After a long network break, for example while the laptop sleeps, Cloudflare may forget a quick tunnel: the container keeps running, its log repeats "Unauthorized: Tunnel not found", and the address leads nowhere. Short breaks do no harm, cloudflared reconnects by itself. `make tunnel` asks cloudflared's own readiness check (`cloudflared tunnel ready`); if the tunnel is not connected within 30 seconds, it starts a new one with a new address, and `make n8n-deploy` then moves the bot's webhook there. A named Cloudflare tunnel is not forgotten: it reconnects after any break and keeps its address.
-- **Runs started by hand do not alert.** On n8n 3.6.8, a run started in the editor or with `n8n execute` (as `make demo-partner-digest` does) never starts the error workflow; the error shows in the editor or the terminal instead. A failed command-line run prints `Calling Error Workflow ... Driver has already been released`: the command ends before the alert can run.
+- **Runs started by hand may not alert.** On n8n 3.6.8, a run started in the editor does not start the error workflow; the error shows in the editor instead. A run started with `n8n execute`, as `make demo-partner-digest` does, may not deliver its admin alert, because the command can exit before the error workflow finishes: a failed command-line run prints `Calling Error Workflow ... Driver has already been released`. Its error shows in the terminal.
 - **No alert while the database is down.** The alert workflows read the admin's chat id from `app_settings`. If PostgreSQL itself is down, no alert goes out; the failed runs stay visible in n8n's list of runs. A production setup would add an outside uptime check.
-- **Messages to the bot sent while the database is down are lost.** n8n answers Telegram as soon as a message arrives, before the bot saves it. If the save fails 3 times, 2 seconds apart, the message is gone, and Telegram does not send it again. The form is safer: its webhook answers only after the save, so a sender whose application was not saved gets no `202` answer and can send it again.
+- **Messages to the bot sent while the database is down are lost.** n8n answers Telegram as soon as a message arrives, before the bot saves it. If all 3 tries of the save fail, 2 seconds apart, the message is gone, and Telegram does not send it again. The form is safer: its webhook answers only after the save, so a sender whose application was not saved gets no `202` answer and can send it again.
 - **After 10 failed attempts** an application stays `failed` and is not retried any more. A person fixes the cause and puts it back in the queue, for example in `make psql`: `UPDATE partner_inbox SET status = 'new', attempts = 0, alerted_at = NULL WHERE id = <id>;`. The two resets matter: with the old count the next failure would not be retried, and with the old `alerted_at` it would send no alert.
 - **A page of an account site can pass for an account.** On Telegram, Instagram, X and Twitch, a link like `x.com/<word>` gives the key `x.com/<word>` when the word looks like a username and is not on the site's list of pages. A page missing from the list, or one the site adds later, would give a key that every creator who sends that link shares. The lists live in `normalize_channel_url()`. Other sites have the same gap in a simpler form: a page of the site itself, such as a bare `facebook.com` or `facebook.com/watch`, gives a key too, so two creators who give it as their channel would merge.
-- **A hot alert can come twice.** It goes out before the partner is marked as notified and before the application is closed. If one of those later steps fails, the retry processes the application again and sends the alert again; the same goes for a "wrote again" note. A retry never loses a message, but it may repeat one.
+- **A hot alert can come twice.** It goes out before the partner is marked as notified and before the application is closed. If one of those later steps fails, the retry processes the application again and sends the alert again; the same goes for a "wrote again" note. A retry may repeat a message.
 - **A hot alert goes out only for a new partner.** If a known partner turns hot on a repeat application, the manager gets the "wrote again" note, not the hot alert, and the partner is not in the morning digest (it lists warm and cold only). The 4-hour rule of [Deadlines](#deadlines) then applies, counted from the first application: the reminder goes out at the first hourly run after that time, if the status is still `new` and no reminder went out before.
 
 ## Workflows as code
@@ -443,10 +443,10 @@ Follow [Run it locally](../README.md#run-it-locally) and set up three outside th
    - Put the spreadsheet's id (the part of its address between `/d/` and `/edit`) into `PARTNERS_SHEET_ID`, and the gid of the `Applications` tab (the number after `gid=`) into `PARTNERS_APPLICATIONS_GID`.
 3. **Optional: a Claude API key** from the Claude Console, in `ANTHROPIC_API_KEY`.
 
-Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created and whether Claude reads free-text applications. Check that the `Credentials:` line names all five:
+Then run `make n8n-setup` and `make n8n-deploy`. `make n8n-setup` prints the credentials it created and whether Claude reads free-text applications. Check that the `Credentials:` line names all six:
 
 ```
-Credentials: Game database (n8n_app), Partner intake token, Studio bot, Google service account, Claude API key.
+Credentials: Game database (n8n_app), Partner intake token, Game webhook token, Studio bot, Google service account, Claude API key.
 AI extraction: on.
 ```
 
@@ -480,4 +480,4 @@ More options: `.venv/bin/python -m simulator.demo --help`, for example `partner-
 
 Where to look: the spreadsheet, the team group in Telegram, the n8n editor's list of runs, and the journal (`make psql`, then `SELECT logged_at, workflow, entity_id, action, result FROM automation_log ORDER BY id DESC LIMIT 20;`).
 
-To run a scheduled workflow now: `docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=ckPartnersDeadln`. The command starts a second n8n inside the container, and its task broker needs a port of its own while the main n8n runs. Runs started this way do not start the error workflow.
+To run a scheduled workflow now: `docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=ckPartnersDeadln`. The command starts a second n8n inside the container, and its task broker needs a port of its own while the main n8n runs. A run started this way may not deliver its admin alert (see [Known limits](#known-limits)).
