@@ -7,6 +7,11 @@ Usage:
     python -m simulator.demo partner-digest-now
     python -m simulator.demo partner-outage [--service telegram|google]
     python -m simulator.demo partner-ai-check [--count 10]
+    python -m simulator.demo players-night-and-morning
+    python -m simulator.demo players-whale-leaving
+    python -m simulator.demo players-vip-level-up
+
+The players-* commands live in simulator/players_demo.py.
 """
 
 from __future__ import annotations
@@ -1157,6 +1162,9 @@ def partner_ai_check(count: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    # players_demo imports this module, so it is imported here, not at the top.
+    from simulator import players_demo
+
     parser = argparse.ArgumentParser(description="Demo commands")
     commands = parser.add_subparsers(dest="command", required=True)
     send = commands.add_parser(
@@ -1210,6 +1218,18 @@ def main(argv: list[str] | None = None) -> None:
         default=AI_CHECK_COUNT,
         help=f"applications to send, at least {AI_CHECK_MIN_COUNT}",
     )
+    commands.add_parser(
+        "players-night-and-morning",
+        help="the Night, the morning campaigns and the daily results now; check them",
+    )
+    commands.add_parser(
+        "players-whale-leaving",
+        help="a new whale stops playing: a task for the VIP manager, no push",
+    )
+    commands.add_parser(
+        "players-vip-level-up",
+        help="a new player reaches the top VIP level; the same payment again changes nothing",
+    )
     args = parser.parse_args(argv)
     if args.command == "partner-stream" and args.count < STREAM_MIN_COUNT:
         parser.error(f"--count must be at least {STREAM_MIN_COUNT}")
@@ -1225,6 +1245,12 @@ def main(argv: list[str] | None = None) -> None:
         partner_outage(args.service)
     elif args.command == "partner-ai-check":
         partner_ai_check(args.count)
+    elif args.command == "players-night-and-morning":
+        players_demo.night_and_morning_command()
+    elif args.command == "players-whale-leaving":
+        players_demo.whale_leaving_command()
+    elif args.command == "players-vip-level-up":
+        players_demo.vip_level_up_command()
     else:
         partner_digest_now()
 

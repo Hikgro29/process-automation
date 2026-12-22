@@ -1,4 +1,4 @@
-.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel demo-partner-stream demo-partner-digest demo-partner-outage demo-partner-ai-check live
+.PHONY: up down tunnel venv test migrate backfill partners-history partners-csv stats psql n8n-setup n8n-deploy n8n-export telegram-chat-id demo-partner-send demo-partner-multichannel demo-partner-stream demo-partner-digest demo-partner-outage demo-partner-ai-check live demo-night-and-morning demo-whale-leaving demo-vip-level-up
 
 up: ; docker compose up -d
 down: ; docker compose --profile tunnel down
@@ -23,3 +23,6 @@ demo-partner-stream: ; .venv/bin/python -m simulator.demo partner-stream
 demo-partner-digest: ; .venv/bin/python -m simulator.demo partner-digest-now
 demo-partner-outage: ; .venv/bin/python -m simulator.demo partner-outage
 demo-partner-ai-check: ; .venv/bin/python -m simulator.demo partner-ai-check
+demo-night-and-morning: ; .venv/bin/python -m simulator.demo players-night-and-morning
+demo-whale-leaving: ; .venv/bin/python -m simulator.demo players-whale-leaving
+demo-vip-level-up: ; .venv/bin/python -m simulator.demo players-vip-level-up
