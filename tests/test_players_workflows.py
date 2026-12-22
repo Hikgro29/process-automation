@@ -731,9 +731,11 @@ def test_the_night_recalculates_then_takes_in_the_contacts_and_rewrites_the_tab(
         ("Run now", 0, "Settings"),
         ("Settings", 0, "Fresh data?"),
         ("Fresh data?", 0, "Is fresh?"),
-        # Old game data: the admin hears it and nothing is recalculated.
+        # Old game data: the admin hears it and nothing is recalculated, but
+        # the VIP list does not wait for game data: on to the tab.
         ("Is fresh?", 1, "Telegram stale"),
         ("Telegram stale", 0, "Log stale"),
+        ("Log stale", 0, "VIP tab"),
         ("Is fresh?", 0, "Settings tab"),
         ("Settings tab", 0, "Collect settings"),
         ("Collect settings", 0, "Recalculate"),
@@ -759,6 +761,31 @@ def test_the_night_recalculates_then_takes_in_the_contacts_and_rewrites_the_tab(
         "rule": {"interval": [{"expression": "0 3 * * *", "field": "cronExpression"}]}
     }
     assert NIGHT_NODES["Run now"]["parameters"] == {"inputSource": "passthrough"}
+
+
+def test_old_game_data_still_takes_in_the_contacts_and_rewrites_the_tab():
+    # Old game data stops the segments and the campaigns, not the VIP list: the
+    # VIP manager's contacts still reach the database, and a new VIP the tab.
+    assert ("Log stale", 0, "VIP tab") in edges(NIGHT)
+    assert ("Log segments", 0, "VIP tab") in edges(NIGHT)
+    # On old data the fresh branch has not run, so the tab's steps read only
+    # "Settings" (before the branch) and "VIP rows" (their own).
+    vip_steps = (
+        "VIP tab",
+        "Collect VIP rows",
+        "Sync contacts",
+        "Log synced",
+        "VIP rows",
+        "Clear VIP tab",
+        "Any VIP players?",
+        "Row fields",
+        "Write VIP tab",
+        "Log tab written",
+    )
+    for name in vip_steps:
+        text = json.dumps(NIGHT_NODES[name]["parameters"])
+        read = set(re.findall(r"\$\('([^']+)'\)", text))
+        assert read <= {"Settings", "VIP rows"}, name
 
 
 def test_old_game_data_alerts_the_admin_instead(run_js):

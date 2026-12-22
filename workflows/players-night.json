@@ -102,6 +102,17 @@
         ]
       ]
     },
+    "Log stale": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "VIP tab",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Log synced": {
       "main": [
         [

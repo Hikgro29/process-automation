@@ -172,40 +172,41 @@ class FakeN8n:
         """Players · Night (Task 10)."""
         with self.database() as conn:
             fresh = value(conn, "SELECT game_data_fresh(%s) AS v", self.moment)
-            if not fresh["fresh"]:
+            if fresh["fresh"]:
+                counts = value(
+                    conn,
+                    "SELECT recalculate_segments(%s, %s) AS v",
+                    self.moment,
+                    self.settings,
+                )
+                self.log(
+                    conn,
+                    "players-night",
+                    "segments_recalculated",
+                    entity_type="segments",
+                    entity_id=counts["date"],
+                )
+            else:
                 self.telegram.append(fresh["alert"])
                 self.log(conn, "players-night", "stale_data", "skipped")
-                return
-            counts = value(
-                conn,
-                "SELECT recalculate_segments(%s, %s) AS v",
-                self.moment,
-                self.settings,
-            )
-            self.log(
-                conn,
-                "players-night",
-                "segments_recalculated",
-                entity_type="segments",
-                entity_id=counts["date"],
-            )
-            edited = Jsonb([row for row in self.vip_tab if has_player_id(row)])
-            synced = value(conn, "SELECT vip_sync_contacts(%s) AS v", edited)
-            self.log(
-                conn,
-                "players-night",
-                "vip_contacts_synced",
-                entity_id=f"{synced['updated']} updated, {synced['ignored']} ignored",
-            )
-            self.vip_tab = [
-                row["v"]
-                for row in conn.execute(
-                    "SELECT vip_players_rows(%s) AS v", (self.moment,)
-                )
-            ]
-            self.log(
-                conn, "players-night", "vip_tab_written", entity_id=len(self.vip_tab)
-            )
+            self.rewrite_vip_tab(conn)
+
+    def rewrite_vip_tab(self, conn) -> None:
+        """The end of Players · Night, after either branch: the VIP manager's
+        edits come in, then the tab is written anew from the database."""
+        edited = Jsonb([row for row in self.vip_tab if has_player_id(row)])
+        synced = value(conn, "SELECT vip_sync_contacts(%s) AS v", edited)
+        self.log(
+            conn,
+            "players-night",
+            "vip_contacts_synced",
+            entity_id=f"{synced['updated']} updated, {synced['ignored']} ignored",
+        )
+        self.vip_tab = [
+            row["v"]
+            for row in conn.execute("SELECT vip_players_rows(%s) AS v", (self.moment,))
+        ]
+        self.log(conn, "players-night", "vip_tab_written", entity_id=len(self.vip_tab))
 
     def campaigns(self) -> None:
         """Players · Campaigns (Task 11), "Run now"."""
@@ -1283,6 +1284,45 @@ def test_the_night_logs_what_the_sync_took_and_ignored_and_skips_blank_rows(
         (None, "1", "vip_tab_written", "ok"),
         (None, "1 updated, 1 ignored", "vip_contacts_synced", "ok"),
         (None, "1", "vip_tab_written", "ok"),
+    ]
+
+
+def test_a_night_on_old_game_data_still_takes_in_the_contacts_and_rewrites_the_tab(
+    conn, add_player, add_sessions, add_payment, vip_level_rows, n8n
+):
+    """Players · Night without fresh game data: the alert and stale_data, no
+    segments, then the "VIP players" tab as on a fresh night. A VIP who came
+    after the last fresh night appears in the tab, and the VIP manager's
+    contact reaches the database."""
+    game = small_game(
+        conn, add_player, add_sessions, add_payment, vip_level_rows, sleepers=1
+    )
+    fresh = n8n()
+    fresh.night()  # the list is empty
+    fresh.campaigns()  # the whale task puts the whale on the VIP manager's list
+    stale = n8n(moment=MOMENT + timedelta(days=2))  # no session in 36 hours
+    stale.night()
+    [whale_row] = stale.vip_tab
+    assert whale_row["Nickname"] == players_demo.WHALE_NICKNAME
+    whale_row.update({"Last contact": "2026-12-22", "Notes": "Called, will return"})
+    stale.night()
+    assert journal(game, "players-night") == [
+        ("segments", DAY.isoformat(), "segments_recalculated", "ok"),
+        (None, "0 updated, 0 ignored", "vip_contacts_synced", "ok"),
+        (None, "0", "vip_tab_written", "ok"),
+        (None, None, "stale_data", "skipped"),
+        (None, "0 updated, 0 ignored", "vip_contacts_synced", "ok"),
+        (None, "1", "vip_tab_written", "ok"),
+        (None, None, "stale_data", "skipped"),
+        (None, "1 updated, 0 ignored", "vip_contacts_synced", "ok"),
+        (None, "1", "vip_tab_written", "ok"),
+    ]
+    contact = value(game, "SELECT last_contact AS v FROM vip_players")
+    assert contact == date(2026, 12, 22)
+    assert value(game, "SELECT max(segment_date) AS v FROM player_segments") == DAY
+    assert [text.splitlines()[0] for text in stale.telegram] == [
+        "🚨 Automation alert · for admin",
+        "🚨 Automation alert · for admin",
     ]
 
 
