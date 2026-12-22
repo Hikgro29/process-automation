@@ -17,6 +17,10 @@ Claude API, Python (the game simulator and the tests) and Docker.
 <sub>All 13 n8n workflows of the two modules, one after another. Each one at full size:
 [Partners](docs/partners.md#in-the-n8n-editor) · [Players](docs/players.md#in-the-n8n-editor).</sub>
 
+https://github.com/user-attachments/assets/cb846915-1722-4ee6-9ba7-9e2867531e4e
+
+<sub>▶ The Partners module in 78 seconds: a real run of the demos, with captions.</sub>
+
 **Contents:** [What it automates](#what-it-automates) · [The modules](#the-modules) ·
 [How it fits together](#how-it-fits-together) · [Reliability](#reliability) ·
 [Run it locally](#run-it-locally) · [Designed, not built](#designed-not-built) ·
