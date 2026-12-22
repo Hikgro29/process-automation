@@ -6,10 +6,13 @@ hands it the payments whose report was lost. "Players · Night" recalculates
 the segments of the day, takes in the VIP manager's edits of the "VIP players"
 tab and writes the tab anew from the database. "Players · Campaigns" plans,
 every hour, the campaigns of the players whose campaign hour has come, and sends
-the VIP manager a task about each whale at risk. Each test reads the workflow
-files, so it checks what ships: the settings, the retries, the Telegram
-escaping, no ids or keys in the files, the JavaScript of the nodes under
-Node.js (the run_js fixtures of tests/conftest.py) and the query of every
+the VIP manager a task about each whale at risk. "Players · Daily results", at
+11:00, measures the campaign weeks whose 7 days are over, writes the "Campaign
+results" tab anew, sends the studio head the summary of the day before and
+reminds the VIP manager of new VIPs nobody has contacted. Each test reads the
+workflow files, so it checks what ships: the settings, the retries, the
+Telegram escaping, no ids or keys in the files, the JavaScript of the nodes
+under Node.js (the run_js fixtures of tests/conftest.py) and the query of every
 Postgres node on a test database, with the parameters the workflow gives it
 (run_node and query_parameters).
 """
@@ -33,15 +36,18 @@ WORKFLOWS = {
     "players-payment-check.json": load("players-payment-check.json"),
     "players-night.json": load("players-night.json"),
     "players-campaigns.json": load("players-campaigns.json"),
+    "players-daily.json": load("players-daily.json"),
 }
 VIP = WORKFLOWS["players-vip.json"]
 CHECK = WORKFLOWS["players-payment-check.json"]
 NIGHT = WORKFLOWS["players-night.json"]
 CAMPAIGNS = WORKFLOWS["players-campaigns.json"]
+DAILY = WORKFLOWS["players-daily.json"]
 VIP_NODES = {node["name"]: node for node in VIP["nodes"]}
 CHECK_NODES = {node["name"]: node for node in CHECK["nodes"]}
 NIGHT_NODES = {node["name"]: node for node in NIGHT["nodes"]}
 CAMPAIGN_NODES = {node["name"]: node for node in CAMPAIGNS["nodes"]}
+DAILY_NODES = {node["name"]: node for node in DAILY["nodes"]}
 
 SHEETS = "n8n-nodes-base.googleSheets"
 RETRIED = {
@@ -50,7 +56,10 @@ RETRIED = {
     "n8n-nodes-base.telegram",
 }
 # The steps that write to the sheet; every other Google Sheets node reads a tab.
-SHEET_WRITERS = {"players-night.json": {"Clear VIP tab", "Write VIP tab"}}
+SHEET_WRITERS = {
+    "players-night.json": {"Clear VIP tab", "Write VIP tab"},
+    "players-daily.json": {"Clear results tab", "Write results tab"},
+}
 ESCAPE = ".replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')"
 IS_TRUE = {"operation": "true", "singleValue": True, "type": "boolean"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -102,7 +111,7 @@ def condition(node: dict) -> tuple[str, dict, str]:
     return only["leftValue"], only["operator"], only["rightValue"]
 
 
-# --- Both workflows ---------------------------------------------------------
+# --- All Players workflows --------------------------------------------------
 
 
 @pytest.mark.parametrize("file_name", sorted(WORKFLOWS))
@@ -218,8 +227,8 @@ def test_no_sheet_id_chat_id_or_key_in_the_file(file_name):
 
 @pytest.mark.parametrize(
     "nodes",
-    [VIP_NODES, CHECK_NODES, NIGHT_NODES, CAMPAIGN_NODES],
-    ids=["vip", "check", "night", "campaigns"],
+    [VIP_NODES, CHECK_NODES, NIGHT_NODES, CAMPAIGN_NODES, DAILY_NODES],
+    ids=["vip", "check", "night", "campaigns", "daily"],
 )
 def test_settings_come_from_app_settings(conn, run_node, nodes):
     conn.execute(
@@ -1359,13 +1368,14 @@ def test_a_task_telegram_refused_is_logged_without_the_bot_token(
 
 @pytest.fixture
 def stop_if_any_failed(run_js):
-    """What "Stop if any failed" does with the actions the loop brought back:
-    its output, or {"thrown": the message} when it stops the run."""
-    node = CAMPAIGN_NODES["Stop if any failed"]
-    assert node["type"] == "n8n-nodes-base.code"
-    code = node["parameters"]["jsCode"]
+    """What "Stop if any failed" of a workflow (its nodes by name) does with the
+    actions its loop brought back: its output, or {"thrown": the message} when
+    it stops the run."""
 
-    def run(*actions: str):
+    def run(nodes: dict, *actions: str):
+        node = nodes["Stop if any failed"]
+        assert node["type"] == "n8n-nodes-base.code"
+        code = node["parameters"]["jsCode"]
         caught = (
             f"try {{\n{code}\n}} catch (error) {{\n"
             "  return { thrown: error.message };\n}"
@@ -1376,13 +1386,450 @@ def stop_if_any_failed(run_js):
 
 
 def test_the_run_ends_in_an_error_if_telegram_refused_a_task(stop_if_any_failed):
-    assert stop_if_any_failed("whale_task_sent", "whale_task_failed") == {
+    actions = ("whale_task_sent", "whale_task_failed")
+    assert stop_if_any_failed(CAMPAIGN_NODES, *actions) == {
         "thrown": "1 of 2 whale tasks could not be sent to Telegram after 3 tries. "
         "The tasks are saved and are not sent again: the VIP players tab shows "
         'them as "Open task" after the next Night. Tell the VIP manager by hand; '
         "the reasons are in automation_log."
     }
     # All sent: the run ends quietly.
-    assert stop_if_any_failed("whale_task_sent", "whale_task_sent") == [
-        {"json": {"sent": 2}}
+    actions = ("whale_task_sent", "whale_task_sent")
+    assert stop_if_any_failed(CAMPAIGN_NODES, *actions) == [{"json": {"sent": 2}}]
+
+
+# --- Players · Daily results --------------------------------------------------
+
+GOLDEN_REMINDER = (
+    "⏰ VIP reminder · for Daria Ceban (VIP manager)\n"
+    "GoldenCog7 (VIP level 4) has had no contact for 3 days."
+)
+
+
+def add_message(conn, player_id: int, campaign: str, created_at, **columns) -> None:
+    """A campaign message as plan_campaigns writes it: a push, unless columns say."""
+    row = {
+        "player_id": player_id,
+        "campaign": campaign,
+        "cycle_key": created_at.isoformat(),
+        "channel": "push",
+        "language": "ro",
+        "body": COMEBACK_GIFT_RO,
+        "created_at": created_at,
+        **columns,
+    }
+    names = ", ".join(row)
+    values = ", ".join(f"%({name})s" for name in row)
+    conn.execute(f"INSERT INTO player_messages ({names}) VALUES ({values})", row)
+
+
+def add_result(conn, campaign: str, week_start: date, *counts: int) -> None:
+    """A measured week, judged at 11:00 on Dec 21; counts: sent, control,
+    sent_reached, control_reached."""
+    conn.execute(
+        "INSERT INTO campaign_results VALUES "
+        "(%s, %s, campaign_goal(%s), %s, %s, %s, %s, '2026-12-21 09:00+00')",
+        (campaign, week_start, campaign, *counts),
+    )
+
+
+def test_daily_results_judge_the_weeks_rewrite_the_tab_then_send_the_messages():
+    assert (DAILY["id"], DAILY["name"]) == (
+        "ckPlayersDailyRs",
+        "Players · Daily results",
+    )
+    assert edges(DAILY) == {
+        ("Every day at 11:00", 0, "Settings"),
+        ("Run now", 0, "Settings"),
+        ("Settings", 0, "Settings tab"),
+        ("Settings tab", 0, "Collect settings"),
+        ("Collect settings", 0, "Evaluate"),
+        ("Evaluate", 0, "Log evaluated"),
+        # The rows come first: if the database fails, the tab keeps its rows.
+        ("Log evaluated", 0, "Results rows"),
+        ("Results rows", 0, "Clear results tab"),
+        ("Clear results tab", 0, "Any results?"),
+        ("Any results?", 0, "Row fields"),
+        ("Row fields", 0, "Write results tab"),
+        ("Write results tab", 0, "Log results"),
+        # No week measured yet: the tab keeps its header, and the journal says 0.
+        ("Any results?", 1, "Log results"),
+        # The summary comes after the evaluation: it tells the last measured week.
+        ("Log results", 0, "Summary"),
+        ("Summary", 0, "Telegram summary"),
+        ("Telegram summary", 0, "Log summary"),
+        ("Log summary", 0, "Reminders"),
+        # Each reminder goes to the team chat, one at a time; none due: the end.
+        ("Reminders", 0, "One at a time"),
+        ("One at a time", 1, "Telegram reminder"),
+        # Sent: the player is marked, so the reminder never comes again.
+        ("Telegram reminder", 0, "Mark reminded"),
+        ("Mark reminded", 0, "Log reminder"),
+        # Telegram refused it even after 3 tries: logged and not marked.
+        ("Telegram reminder", 1, "Log reminder failed"),
+        ("Log reminder", 0, "Pause"),
+        ("Log reminder failed", 0, "Pause"),
+        ("Pause", 0, "One at a time"),
+        # All reminders done: the run fails if Telegram refused any of them.
+        ("One at a time", 0, "Stop if any failed"),
+    }
+    named = {name for source, _, target in edges(DAILY) for name in (source, target)}
+    assert named == set(DAILY_NODES)
+    assert DAILY_NODES["Every day at 11:00"]["parameters"] == {
+        "rule": {"interval": [{"expression": "0 11 * * *", "field": "cronExpression"}]}
+    }
+    assert DAILY_NODES["Run now"]["parameters"] == {"inputSource": "passthrough"}
+
+
+def test_summary_and_reminders_get_the_settings_tab_under_the_field_it_fills(run_js):
+    assert DAILY_NODES["Settings tab"]["parameters"]["sheetName"]["value"] == "Settings"
+    field = DAILY_NODES["Collect settings"]["parameters"]["destinationFieldName"]
+    collected = {"Collect settings": {field: [{"tab": "Settings"}]}}
+    for name in ("Summary", "Reminders"):
+        values = DAILY_NODES[name]["parameters"]["options"]["queryReplacement"]
+        # The item before each of them is a journal row's: the tab is read
+        # from the node that collected it.
+        [settings] = run_js(
+            f"return ({javascript(values)});",
+            items=[{"success": True}],
+            nodes=collected,
+        )
+        assert json.loads(settings) == [{"tab": "Settings"}], name
+
+
+def test_evaluate_judges_each_week_once_its_seven_days_are_over(
+    conn, add_player, add_sessions, run_node, query_parameters
+):
+    # now() is the moment of the test's transaction: Evaluate's now() is the same.
+    [now] = conn.execute("SELECT now()").fetchone()
+    back = add_player(nickname="SleepyCog2")
+    # Three weeks ago: the 7 days after the end of its week are over.
+    sent = now - timedelta(days=21)
+    add_message(conn, back, "comeback_gift", sent)
+    add_sessions(back, sent + timedelta(days=1))  # he came back the next day
+    late = add_player(nickname="RustyRaven")
+    add_message(conn, late, "comeback_gift", now - timedelta(days=3))  # not yet
+    add_sessions(late, now - timedelta(hours=1))  # the game data reaches the moment
+    [week] = conn.execute(
+        "SELECT date_trunc('week', %s AT TIME ZONE 'Europe/Chisinau')::date", (sent,)
+    ).fetchone()
+    conn.execute("SET ROLE n8n_app")
+    node = DAILY_NODES["Evaluate"]
+    # At the moment of the run, as the history's 11:00 judges the weeks.
+    assert node["parameters"]["query"] == "SELECT evaluate_campaigns(now()) AS e"
+    log = DAILY_NODES["Log evaluated"]
+    [first] = run_node(node)
+    assert first == {"e": {"evaluated": 1, "weeks": [week.isoformat()]}}
+    measured = "SELECT campaign, week_start, sent, sent_reached FROM campaign_results"
+    assert conn.execute(measured).fetchall() == [("comeback_gift", week, 1, 1)]
+    run_node(log, *query_parameters(log, items=[first]))
+    # The next run judges nothing twice.
+    [second] = run_node(node)
+    assert second == {"e": {"evaluated": 0, "weeks": []}}
+    run_node(log, *query_parameters(log, items=[second]))
+    assert conn.execute(JOURNAL).fetchall() == [
+        ("players-daily", None, "1", "weeks_evaluated", "ok", None),
+        ("players-daily", None, "0", "weeks_evaluated", "ok", None),
     ]
+
+
+def test_results_rows_give_the_tab_in_order_and_their_number(conn, run_node):
+    node = DAILY_NODES["Results rows"]
+    conn.execute("SET ROLE n8n_app")
+    # One item even with no week measured: the tab is still cleared, and the
+    # journal gets its 0.
+    assert run_node(node) == [{"rows": [], "n": 0}]
+    conn.execute("RESET ROLE")
+    add_result(conn, "favourite_pack", date(2026, 12, 7), 18, 1, 2, 0)
+    add_result(conn, "comeback_gift", date(2026, 12, 7), 635, 76, 79, 4)
+    add_result(conn, "comeback_gift", date(2026, 11, 30), 600, 77, 24, 4)
+    conn.execute("SET ROLE n8n_app")
+    [row] = run_node(node)
+    assert row["n"] == 3
+    # Week by week, as campaign_results_rows() gives them.
+    assert [(tab_row["Week"], tab_row["Campaign"]) for tab_row in row["rows"]] == [
+        ("2026-11-30", "Comeback gift"),
+        ("2026-12-07", "Comeback gift"),
+        ("2026-12-07", "Favourite pack"),
+    ]
+    # Each row is keyed by the tab's header, in its order: the write puts each
+    # field in the column of its name.
+    header = template_header("campaign_results.csv")
+    assert [list(tab_row) for tab_row in row["rows"]] == [header] * 3
+    assert row["rows"][1] == {
+        "Campaign": "Comeback gift",
+        "Week": "2026-12-07",
+        "Goal": "came back",
+        "Sent": 635,
+        "Control": 76,
+        "Reached goal with push, %": 12.4,
+        "Reached goal in control, %": 5.3,
+        "Effect, pp": 7.1,
+        "Evaluated": "2026-12-21 11:00",
+    }
+
+
+def test_each_result_becomes_an_item_and_no_results_skip_the_write(run_js):
+    rows = [
+        {"Campaign": "Comeback gift", "Week": "2026-12-07", "Effect, pp": 7.1},
+        {"Campaign": "Favourite pack", "Week": "2026-12-07", "Effect, pp": "too few"},
+    ]
+    results = {"rows": rows, "n": 2}
+    code = DAILY_NODES["Row fields"]["parameters"]["jsCode"]
+    out = run_js(code, items=[results], nodes={"Results rows": results})
+    assert out == [{"json": row} for row in rows]
+    left, operator, _ = condition(DAILY_NODES["Any results?"])
+    assert operator == IS_TRUE
+    for n, any_rows in ((0, False), (1, True), (2, True)):
+        results = {"rows": rows[:n], "n": n}
+        answer = run_js(
+            f"return ({javascript(left)});",
+            items=[results],
+            nodes={"Results rows": results},
+        )
+        assert answer is any_rows
+
+
+def test_the_results_tab_is_cleared_below_its_header_then_written_from_the_database():
+    for name in ("Clear results tab", "Write results tab"):
+        tab = DAILY_NODES[name]["parameters"]["sheetName"]["value"]
+        assert tab == "Campaign results"
+    clear = DAILY_NODES["Clear results tab"]["parameters"]
+    assert (clear["operation"], clear["clear"], clear["keepFirstRow"]) == (
+        "clear",
+        "wholeSheet",
+        True,
+    )
+    write = DAILY_NODES["Write results tab"]["parameters"]
+    assert write["operation"] == "append"
+    assert write["columns"]["mappingMode"] == "autoMapInputData"
+    # The cells get exactly what the database has: a week stays the text
+    # "2026-12-07", and a share stays the number the database computed.
+    assert write["options"] == {"cellFormat": "RAW"}
+
+
+def test_summary_tells_the_studio_head_about_yesterday(
+    conn, add_player, run_node, query_parameters, player_settings, run_js
+):
+    # The studio's yesterday: its date, as the summary names it, and its noon.
+    yesterday, shown, noon = conn.execute(
+        "SELECT studio_date(now()) - 1, to_char(studio_date(now()) - 1, 'Mon FMDD'), "
+        "(studio_date(now()) - 1 + time '12:00') AT TIME ZONE 'Europe/Chisinau'"
+    ).fetchone()
+    add_message(conn, add_player(), "comeback_gift", noon)
+    add_message(
+        conn, add_player(), "comeback_gift", noon, channel="none", is_control=True
+    )
+    add_message(
+        conn, add_player(), "whale_at_risk", noon, channel="telegram_demo", body="🐋"
+    )
+    conn.execute("SET ROLE n8n_app")
+    node = DAILY_NODES["Summary"]
+    # At the moment of the run: "yesterday" is the studio day before it.
+    assert node["parameters"]["query"] == (
+        "SELECT campaign_day_summary(now(), $1::jsonb) AS s"
+    )
+    tabs = {"Collect settings": {"settings": player_settings}}
+    values = query_parameters(node, items=[{"success": True}], nodes=tabs)
+    [row] = run_node(node, *values)
+    text = (
+        "📣 Player campaigns · for Mihai Rotaru (studio head)\n"
+        f"Yesterday, {shown}:\n"
+        "• Comeback gift: 1 push, 1 in the control group\n"
+        "• Whale at risk: 1 task for the VIP manager\n"
+        "No week has been measured yet: a week is measured 7 days after it ends.\n"
+        f"Example push (ro): {COMEBACK_GIFT_RO}"
+    )
+    assert row["s"] == {
+        "text": text,
+        "day": yesterday.isoformat(),
+        "pushes": 1,
+        "control": 1,
+        "tasks": 1,
+    }
+    # "Telegram summary" sends the text the database wrote.
+    send = javascript(DAILY_NODES["Telegram summary"]["parameters"]["text"])
+    assert run_js(f"return ({send});", items=[row]) == text
+
+
+def test_the_summary_goes_to_the_team_chat_and_a_refusal_fails_the_run(run_js):
+    node = DAILY_NODES["Telegram summary"]
+    parameters = node["parameters"]
+    assert parameters["chatId"] == (
+        "={{ $('Settings').first().json.s.telegram_team_chat_id }}"
+    )
+    # One message: if Telegram refuses it after 3 tries, the run fails and the
+    # admin gets the alert of "System · Error alert". No error output.
+    assert "onError" not in node
+    text = javascript(parameters["text"])
+    summary = {"s": {"text": "📣 for Tom & <Jerry>\nx", "day": "2026-12-21"}}
+    assert run_js(f"return ({text});", items=[summary]) == (
+        "📣 for Tom &amp; &lt;Jerry&gt;\nx"
+    )
+
+
+def test_reminders_come_once_for_new_vips_nobody_has_contacted(
+    conn, add_player, run_node, query_parameters, player_settings, run_js
+):
+    [now] = conn.execute("SELECT now()").fetchone()
+    golden = add_player(nickname="GoldenCog7", vip_level=4)
+    add_vip(conn, golden, assigned_at=now - timedelta(days=3, hours=1))
+    called = add_player(nickname="BrassDuke", vip_level=4)
+    add_vip(
+        conn,
+        called,
+        assigned_at=now - timedelta(days=5),
+        last_contact=(now - timedelta(days=4)).date(),
+    )
+    new = add_player(nickname="IronWolf3", vip_level=4)
+    add_vip(conn, new, assigned_at=now - timedelta(days=1))  # 2 days not yet over
+    conn.execute("SET ROLE n8n_app")
+    node = DAILY_NODES["Reminders"]
+    # At the moment of the run: the 2 days are counted up to it.
+    assert node["parameters"]["query"] == (
+        "SELECT * FROM vip_reminders_due(now(), $1::jsonb)"
+    )
+    tabs = {"Collect settings": {"settings": player_settings}}
+    values = query_parameters(node, items=[{"success": True}], nodes=tabs)
+    [reminder] = run_node(node, *values)
+    assert reminder == {
+        "player_id": golden,
+        "manager": "Daria Ceban",
+        "text": GOLDEN_REMINDER,
+    }
+    # "One at a time" passes each row on; Telegram sends its text.
+    send = javascript(DAILY_NODES["Telegram reminder"]["parameters"]["text"])
+    assert run_js(f"return ({send});", items=[reminder]) == GOLDEN_REMINDER
+    # Sent: "Mark reminded" marks the player of the item, not of Telegram's answer.
+    mark = DAILY_NODES["Mark reminded"]
+    answer = {"ok": True, "result": {"message_id": 64}}  # what Telegram gives back
+    marked = query_parameters(mark, items=[answer], nodes={"One at a time": reminder})
+    assert marked == [golden]
+    assert run_node(mark, *marked) == [{"marked": 1}]
+    assert conn.execute(
+        "SELECT player_id FROM vip_players WHERE reminded_at = now()"
+    ).fetchall() == [(golden,)]
+    # The next run: no second reminder.
+    assert run_node(node, *values) == []
+
+
+def test_reminders_go_one_at_a_time_with_a_pause():
+    # No reminder due: "Reminders" gives no item, so the loop does not start.
+    assert "alwaysOutputData" not in DAILY_NODES["Reminders"]
+    batches = DAILY_NODES["One at a time"]
+    assert (batches["type"], batches["typeVersion"]) == (
+        "n8n-nodes-base.splitInBatches",
+        3,
+    )
+    assert batches["parameters"] == {"batchSize": 1, "options": {}}
+    # Telegram takes at most 20 messages a minute in a group: 60 / 20 = 3 s,
+    # and 0.1 s to spare, as the reminders of stage 2 wait.
+    pause = DAILY_NODES["Pause"]
+    assert pause["type"] == "n8n-nodes-base.wait"
+    assert pause["parameters"] == {
+        "amount": 3.1,
+        "resume": "timeInterval",
+        "unit": "seconds",
+    }
+    # Output 1 sends the next reminder; output 0 ("done") comes after the last.
+    assert {edge for edge in edges(DAILY) if edge[0] == "One at a time"} == {
+        ("One at a time", 0, "Stop if any failed"),
+        ("One at a time", 1, "Telegram reminder"),
+    }
+
+
+def test_a_reminder_telegram_refuses_is_logged_unmarked_and_the_next_goes_on():
+    node = DAILY_NODES["Telegram reminder"]
+    assert node["parameters"]["chatId"] == (
+        "={{ $('Settings').first().json.s.telegram_team_chat_id }}"
+    )
+    # After its 3 tries the reminder leaves through the error output instead of
+    # stopping the run, so the reminders after it are still sent.
+    assert node["onError"] == "continueErrorOutput"
+    assert {edge for edge in edges(DAILY) if edge[0] == "Telegram reminder"} == {
+        ("Telegram reminder", 0, "Mark reminded"),
+        ("Telegram reminder", 1, "Log reminder failed"),
+    }
+    # A refused reminder is not marked: tomorrow's run sends it again.
+    assert {edge for edge in edges(DAILY) if edge[0] == "Log reminder failed"} == {
+        ("Log reminder failed", 0, "Pause")
+    }
+    assert {edge for edge in edges(DAILY) if edge[0] == "Log reminder"} == {
+        ("Log reminder", 0, "Pause")
+    }
+
+
+def test_each_step_of_the_daily_results_goes_into_the_journal(
+    conn, run_node, query_parameters
+):
+    row = {"Campaign": "Comeback gift", "Week": "2026-12-07"}
+    reminder = {"player_id": 17, "manager": "Daria Ceban", "text": GOLDEN_REMINDER}
+    runs = [
+        ("Log evaluated", [{"e": {"evaluated": 2, "weeks": ["2026-12-07"]}}], {}),
+        # "Write results tab" passes on each row it wrote.
+        ("Log results", [row, row], {"Results rows": {"rows": [], "n": 6}}),
+        ("Log results", [{"rows": [], "n": 0}], {"Results rows": {"rows": [], "n": 0}}),
+        ("Log summary", [{"ok": True, "result": {"message_id": 64}}], {}),
+        ("Log reminder", [{"marked": 1}], {"One at a time": reminder}),
+    ]
+    conn.execute("SET ROLE n8n_app")
+    returned = {}
+    for name, items, nodes in runs:
+        node = DAILY_NODES[name]
+        values = query_parameters(node, items=items, nodes=nodes)
+        returned[name] = run_node(node, *values)
+    assert conn.execute(JOURNAL).fetchall() == [
+        ("players-daily", None, "2", "weeks_evaluated", "ok", None),
+        ("players-daily", None, "6", "results_tab_written", "ok", None),
+        ("players-daily", None, "0", "results_tab_written", "ok", None),
+        ("players-daily", None, None, "summary_sent", "ok", None),
+        ("players-daily", "player", "17", "vip_reminder_sent", "ok", None),
+    ]
+    # The journal row of the tab is written once, not once per row.
+    assert DAILY_NODES["Log results"]["executeOnce"] is True
+    # The action goes back to "One at a time": "Stop if any failed" counts them.
+    assert returned["Log reminder"] == [{"action": "vip_reminder_sent"}]
+
+
+def test_a_reminder_telegram_refused_is_logged_without_the_bot_token(
+    conn, run_node, query_parameters
+):
+    node = DAILY_NODES["Log reminder failed"]
+    reminder = {"player_id": 17, "manager": "Daria Ceban", "text": GOLDEN_REMINDER}
+    # The error output of "Telegram reminder" gives the item with Telegram's error.
+    refused = {
+        **reminder,
+        "error": "Request to https://api.telegram.org/bot123456:ABC-def_g/sendMessage "
+        "failed: Bad Request: chat not found",
+    }
+    conn.execute("SET ROLE n8n_app")
+    values = query_parameters(node, items=[refused], nodes={"One at a time": reminder})
+    assert run_node(node, *values) == [{"action": "vip_reminder_failed"}]
+    assert conn.execute(JOURNAL).fetchall() == [
+        (
+            "players-daily",
+            "player",
+            "17",
+            "vip_reminder_failed",
+            "error",
+            "Request to https://api.telegram.org/bot<token>/sendMessage "
+            "failed: Bad Request: chat not found",
+        )
+    ]
+    # An error without a text is still logged.
+    [*_, error] = query_parameters(
+        node, items=[reminder], nodes={"One at a time": reminder}
+    )
+    assert error == "unknown error"
+
+
+def test_the_run_ends_in_an_error_if_telegram_refused_a_reminder(stop_if_any_failed):
+    actions = ("vip_reminder_sent", "vip_reminder_failed")
+    assert stop_if_any_failed(DAILY_NODES, *actions) == {
+        "thrown": "1 of 2 VIP reminders could not be sent to Telegram after 3 tries. "
+        "They stay unmarked and go out with tomorrow's 11:00 run. "
+        'The reasons are in automation_log (action "vip_reminder_failed").'
+    }
+    # All sent: the run ends quietly.
+    actions = ("vip_reminder_sent", "vip_reminder_sent")
+    assert stop_if_any_failed(DAILY_NODES, *actions) == [{"json": {"sent": 2}}]
