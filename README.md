@@ -1,33 +1,103 @@
 # Clockwork Kingdoms — automation portfolio
 
-> Work in progress. This is a **demo on simulated data**: Clockwork Kingdoms is a fictional
-> mobile strategy game, and every player, creator, payment and message here is made up.
+> This is a **demo on simulated data**: Clockwork Kingdoms is a fictional mobile strategy game, and
+> every player, creator, payment and message here is made up.
 
-The repository shows business-process automations around a mobile game studio:
-creator (partner) intake, player segmentation and win-back, support triage, daily
-reporting and server capacity. It is built with n8n, PostgreSQL, Chatwoot,
-Google Sheets, Telegram and the Claude API.
+This repository automates business processes of a small mobile game studio. Two modules work end to
+end, with self-checking demos, tests and real runs with Telegram and Google Sheets: **Partners**
+brings creator applications into one CRM, and **Players** sorts players into segments, runs win-back
+campaigns with a control group and rewards loyalty with VIP levels. Built with n8n, PostgreSQL,
+Google Sheets, Telegram, the Claude API, Python (the game simulator and the tests) and Docker.
 
-## What works so far
+**Contents:** [What it automates](#what-it-automates) · [The modules](#the-modules) ·
+[How it fits together](#how-it-fits-together) · [Reliability](#reliability) ·
+[Run it locally](#run-it-locally) · [Designed, not built](#designed-not-built) ·
+[What a larger studio would use](#what-a-larger-studio-would-use) ·
+[Repository layout](#repository-layout) · [What I would improve next](#what-i-would-improve-next)
 
-- PostgreSQL and n8n run in Docker.
-- A simulator fills the game database with a believable 90-day history: about
-  13,750 players in three kingdoms, sessions, in-app purchases, rewarded ads and
-  game events.
-- **Partners module.** Creator applications from a website form, a Telegram bot,
-  Discord and email land in one Google Sheet CRM: duplicates merged, every creator
-  scored by the team's own rules and given a manager. Managers get Telegram alerts,
-  reminders and a morning digest; failed steps are retried and the admin is alerted.
-  With a Claude API key, Claude reads free-text applications. How it works:
-  [docs/partners.md](docs/partners.md).
-- **Players module.** Every night each player gets a stage, a value, RFM scores and
-  a churn risk. Win-back campaigns go out at 10:00 in each player's own time zone,
-  with a control group that measures whether they work; a whale (a player who pays
-  a lot) who is leaving becomes a task for the VIP manager instead of a push. After
-  every payment a player can reach a new VIP level and its reward. How it works:
-  [docs/players.md](docs/players.md).
-- The n8n workflows live in git as JSON files in `workflows/` and are deployed with
-  one command.
+## What it automates
+
+| Automation | Module | What runs | Demo |
+|---|---|---|---|
+| Lead management | Partners | Applications from the form, Discord and email land in one CRM sheet, with Telegram alerts. | `make demo-partner-multichannel`, `make demo-partner-stream` |
+| Deduplication | Partners | Three messages of one creator, through three channels, merge into one CRM row. | `make demo-partner-multichannel` |
+| Lead scoring | Partners | The team's rules in a sheet score each creator: hot, warm or cold. | `make demo-partner-stream` |
+| Lead routing | Partners | Each creator gets a manager by language and workload; hot ones are announced at once. | `make demo-partner-stream` |
+| Customer segmentation | Players | Every night each player gets a stage, from new to churned, and a value. | `make demo-night-and-morning` |
+| RFM analysis | Players | Every payer gets recency, frequency and money scores from 1 to 5, and a group. | `make demo-night-and-morning` |
+| Churn prediction | Players | Compared with their own usual play, a whale who stopped gets a high churn risk. | `make demo-whale-leaving` |
+| Reactivation | Players | Comeback gift and favourite pack pushes at 10:00 local time, with a 10% control group. | `make demo-night-and-morning` |
+| Loyalty | Players | A payment lifts the player to VIP level 4: 3,000 crystals and the VIP manager. | `make demo-vip-level-up` |
+
+Four more automations are [designed, not built](#designed-not-built).
+
+## The modules
+
+### Partners
+
+Creators (bloggers and streamers) apply for partnerships through four channels. Applications get
+lost, one creator writes three times, and nobody counts what a partner brings.
+
+- Each application is saved first, then becomes one row per creator in a Google Sheet CRM.
+  Duplicates merge by channel link, then nickname, then contact.
+- The team's rules score creators hot, warm or cold; a manager is picked by language and workload.
+- A new hot creator reaches their manager in Telegram at once, warm and cold ones in the morning
+  digest. Hourly checks send reminders and escalations.
+- With a Claude API key, Claude reads free-text applications; SQL rules still score them.
+- Every night each row shows how many players used the partner's code and what they paid.
+
+8 n8n workflows. [How it works](docs/partners.md#how-it-works) ·
+[Screenshots](docs/partners.md#in-the-n8n-editor) · [Demos](docs/partners.md#run-the-demos):
+`make demo-partner-multichannel`, `make demo-partner-stream`, `make demo-partner-outage`,
+`make demo-partner-ai-check` (with a Claude API key).
+
+### Players
+
+Every player gets the same messages, the studio learns too late that a player is leaving, and nobody
+brings back those who left. The most valuable players get no personal attention.
+
+- Every night each player gets a stage, a value and a churn risk; payers also get RFM scores.
+- Win-back campaigns, the comeback gift and the favourite pack, go out at 10:00 local time.
+- A control group, 10% of the chosen players, gets no push, so each campaign's effect is measured.
+  The players' responses are simulated: this shows the method, not a real effect.
+- A whale (a player who pays a lot) at high churn risk gets no push; the VIP manager gets a task.
+- A payment may lift a player to a new VIP level and its reward; the top level gets the VIP manager.
+
+5 n8n workflows, no AI. [How it works](docs/players.md#how-it-works) ·
+[Screenshots](docs/players.md#in-the-n8n-editor) · [Demos](docs/players.md#run-the-demos):
+`make demo-night-and-morning`, `make demo-whale-leaving`, `make demo-vip-level-up`.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  F[Website form] --> N8N[n8n workflows]
+  T[Telegram bot, private chats] --> N8N
+  D[Discord, simulated] --> N8N
+  E[Email, simulated] --> N8N
+  GAME[Game simulator: history, make live, the demos] -->|sessions, payments| DB[(PostgreSQL: game data and SQL rules)]
+  GAME -->|a payment, by webhook| N8N
+  N8N -->|calls the SQL rules| DB
+  SH[Google Sheets: CRM, settings, VIP list, results] -->|rules, texts, edits| N8N
+  N8N -->|CRM rows, VIP list, results| SH
+  N8N -->|notifications, tasks| TEAM[Telegram: team group]
+  N8N -->|alerts| ADMIN[Telegram: admin]
+  N8N -->|free text| AI[Claude: extract fields]
+```
+
+The design rule: the database computes, n8n connects. The logic lives in SQL functions covered by
+pytest tests; n8n calls them, moves the data and sends the messages. The workflows live in git as
+JSON: `make n8n-deploy` loads them into n8n, and `make n8n-export` brings editor changes back.
+
+## Reliability
+
+- **Save first.** Every application and payment is in the database before any processing.
+- **Safe retries.** Database, Google Sheets and Telegram steps make up to 3 tries; a failed
+  application gets up to 10 attempts. A repeated message or payment changes nothing.
+- **One alert per failure,** not one per retry: the admin gets the step, the reason and a link to
+  the run in Telegram. `make demo-partner-outage` shows it.
+- **A nightly check.** At 03:30 it finds the VIP levels a lost webhook missed and raises them.
+- **Stale data pauses the campaigns.** After 36 hours without a game session, the admin is alerted.
 
 ## Run it locally
 
@@ -115,3 +185,51 @@ More commands:
   ([what each one checks](docs/players.md#the-demos)).
 - To look at the workflows and their runs, open http://localhost:5678 and create the
   owner account (any email: n8n sends none). The `make` commands work without it.
+
+## Designed, not built
+
+These automations are designed for the same studio in the same way, but are not built here.
+
+- **Player support.** A ticket from the in-game chat or a support bot lands in Chatwoot; n8n looks
+  the player up in the database, and Claude sorts the ticket by topic, urgency and language and
+  drafts a reply. A payment that went through without its crystals is credited and answered
+  automatically; an App Store refund request gets instructions, since Apple refunds it, and a Google
+  Play one goes to a person. Other tickets go to the team that speaks the player's language, to the
+  agent with the fewest open tickets, due in 1 hour for VIPs and payments, 24 hours for the rest.
+- **Store reviews.** Every hour a 1–2 star review becomes a support ticket with a draft public
+  reply, which a person publishes. A clear rise in bad reviews of a new version raises an alert.
+- **Morning report.** At 09:00 the studio head gets 6–7 key numbers of yesterday in Telegram,
+  against the same day last week, and a "needs attention" line: revenue down 20% or more, tickets up
+  50% or more, a kingdom 80% full, overdue tickets. Incomplete data is flagged, not shown as zeros.
+- **Kingdom capacity.** A kingdom is a game server for 5,000 players. Every hour n8n forecasts when
+  the open one fills up: at 80% the team is warned, at 90% the database prepares the next kingdom,
+  at 100% new players go there.
+
+## What a larger studio would use
+
+A larger studio would use these services, and n8n would pass data to them:
+
+- **Helpshift or Zendesk** for player support, instead of Chatwoot.
+- **Braze or OneSignal** for push and in-game messages.
+- **Amplitude** for product analytics.
+
+## Repository layout
+
+- `db/` — the game schema, the migrations and the SQL functions that hold the rules.
+- `simulator/` — the fictional game in Python: its history, live mode and the demos.
+- `workflows/` — the n8n workflows as JSON files.
+- `sheets/` — CSV templates for the tabs of the two Google Sheets.
+- `ops/` — n8n setup, deploy and export, and the tunnel for the Telegram bot.
+- `tests/` — pytest tests of the SQL rules, the workflows, the simulator and the docs.
+- `docs/` — a page for each module, with screenshots.
+- `proxy/` — the Caddy proxy that lets only webhooks through the tunnel.
+- `docker-compose.yml` — PostgreSQL and n8n; the proxy and the tunnel start with `make tunnel`.
+- `Makefile` — the commands on this page.
+
+## What I would improve next
+
+- **Real pushes.** A push is a row in the database; a real game would hand it to a push service.
+- **A fixed address for the bot.** Messages sent while the quick tunnel is down are lost; a named
+  Cloudflare tunnel keeps one address, and Telegram delivers the waiting messages.
+- **An outside uptime check.** While PostgreSQL is down, no alert goes out.
+- **An alert for a missed run.** Without the nightly run, the campaigns wait all day unnoticed.
