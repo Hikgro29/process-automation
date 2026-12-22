@@ -13,18 +13,10 @@
 Telegram и таблицами Google Sheets. Собрано на n8n, PostgreSQL, Google Sheets, Telegram,
 Claude API, Python (симулятор игры и тесты) и Docker.
 
-![Блогер подаёт заявку через форму на сайте, потом пишет в Discord и на почту, их играет симулятор: в CRM одна строка, менеджер сразу получает сообщение в Telegram и пометки «wrote again»](docs/img/partners-demo.gif)
+![13 сценариев n8n модулей «Партнёры» и «Игроки» по очереди](docs/img/n8n-workflows.gif)
 
-<sub>Настоящий прогон `make demo-partner-multichannel`: один блогер пишет через форму на сайте, потом
-в Discord и на почту (их играет симулятор) и остаётся одним партнёром в CRM. Менеджер сразу получает
-сообщение в Telegram и пометку «wrote again» каждый раз, когда блогер пишет снова.</sub>
-
-<p align="center">
-  <a href="docs/players.md#a-night-and-a-morning-step-by-step"><img src="docs/img/readme-telegram.png" alt="Telegram: задача про «кита» в зоне риска и сообщение New VIP для VIP-менеджера" width="32%"></a>
-  <a href="docs/players.md#a-night-and-a-morning-step-by-step"><img src="docs/img/readme-vip-tab.png" alt="Google Sheets: вкладка VIP players" width="32%"></a>
-  <a href="docs/players.md#in-the-n8n-editor"><img src="docs/img/readme-n8n.png" alt="n8n: часть сценария Players · Campaigns" width="32%"></a>
-</p>
-<p align="center"><sub>Модуль «Игроки»: задача про «кита» и сообщение New VIP в Telegram · вкладка VIP players · сценарий Campaigns в n8n</sub></p>
+<sub>Все 13 сценариев n8n обоих модулей по очереди. Каждый в полном размере:
+[Партнёры](docs/partners.md#in-the-n8n-editor) · [Игроки](docs/players.md#in-the-n8n-editor).</sub>
 
 **Содержание:** [Что автоматизировано](#что-автоматизировано) · [Модули](#модули) ·
 [Как всё связано](#как-всё-связано) · [Надёжность](#надёжность) ·

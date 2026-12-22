@@ -12,18 +12,10 @@ levels. Each module has demos that check themselves and print PASS or FAIL, and 
 real Telegram messages and Google Sheets. Built with n8n, PostgreSQL, Google Sheets, Telegram, the
 Claude API, Python (the game simulator and the tests) and Docker.
 
-![A creator applies through the website form, then writes on Discord and by email, both simulated: one row in the CRM sheet, an instant Telegram message to the manager and "wrote again" notes](docs/img/partners-demo.gif)
+![The 13 n8n workflows of the Partners and Players modules, one after another](docs/img/n8n-workflows.gif)
 
-<sub>A real run of `make demo-partner-multichannel`: one creator writes through the website form, then on
-Discord and by email (both played by the simulator) and stays one partner in the CRM. The manager
-gets a Telegram message at once and a "wrote again" note each time.</sub>
-
-<p align="center">
-  <a href="docs/players.md#a-night-and-a-morning-step-by-step"><img src="docs/img/readme-telegram.png" alt="Telegram: a task about a whale at risk and a New VIP message for the VIP manager" width="32%"></a>
-  <a href="docs/players.md#a-night-and-a-morning-step-by-step"><img src="docs/img/readme-vip-tab.png" alt="Google Sheets: the VIP players tab" width="32%"></a>
-  <a href="docs/players.md#in-the-n8n-editor"><img src="docs/img/readme-n8n.png" alt="n8n: part of the Players · Campaigns workflow" width="32%"></a>
-</p>
-<p align="center"><sub>The Players module: a whale task and a New VIP message in Telegram · the VIP players tab · the Campaigns workflow in n8n</sub></p>
+<sub>All 13 n8n workflows of the two modules, one after another. Each one at full size:
+[Partners](docs/partners.md#in-the-n8n-editor) · [Players](docs/players.md#in-the-n8n-editor).</sub>
 
 **Contents:** [What it automates](#what-it-automates) · [The modules](#the-modules) ·
 [How it fits together](#how-it-fits-together) · [Reliability](#reliability) ·
