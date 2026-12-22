@@ -1303,7 +1303,7 @@ def test_whale_tasks_go_one_at_a_time_with_a_pause():
     )
     assert batches["parameters"] == {"batchSize": 1, "options": {}}
     # Telegram takes at most 20 messages a minute in a group: 60 / 20 = 3 s,
-    # and 0.1 s to spare, as the reminders of stage 2 wait.
+    # and 0.1 s to spare, as the reminders of the Partners module wait.
     pause = CAMPAIGN_NODES["Pause"]
     assert pause["type"] == "n8n-nodes-base.wait"
     assert pause["parameters"] == {
@@ -1750,7 +1750,7 @@ def test_reminders_go_one_at_a_time_with_a_pause():
     )
     assert batches["parameters"] == {"batchSize": 1, "options": {}}
     # Telegram takes at most 20 messages a minute in a group: 60 / 20 = 3 s,
-    # and 0.1 s to spare, as the reminders of stage 2 wait.
+    # and 0.1 s to spare, as the reminders of the Partners module wait.
     pause = DAILY_NODES["Pause"]
     assert pause["type"] == "n8n-nodes-base.wait"
     assert pause["parameters"] == {

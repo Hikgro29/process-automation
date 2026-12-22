@@ -1,6 +1,6 @@
 -- Clockwork Kingdoms: game database.
 -- Everything the game and the automations do lives here. Tables people work with
--- (partner CRM, reports) live in Google Sheets; support tickets live in Chatwoot.
+-- (partner CRM, reports) live in Google Sheets.
 
 CREATE TABLE IF NOT EXISTS kingdoms (
     id         integer PRIMARY KEY,

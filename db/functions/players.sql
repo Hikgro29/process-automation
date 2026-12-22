@@ -1,4 +1,4 @@
--- The Players module (stage 3): segments, campaigns and VIP levels.
+-- The Players module: segments, campaigns and VIP levels.
 --
 -- n8n reads the tabs of the "Players and reports" sheet and passes them to
 -- these functions as they are: an array of rows keyed by the header, every

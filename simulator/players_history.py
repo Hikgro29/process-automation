@@ -1,4 +1,4 @@
-"""Stage 3 in `make backfill`: what the Players module computes from the history.
+"""The Players part of `make backfill`: what the module computes from the history.
 
 The game history has no VIP levels, segments or campaigns. They are rebuilt
 here, in the transaction that writes the history, through the same SQL

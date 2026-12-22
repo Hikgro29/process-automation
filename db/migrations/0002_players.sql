@@ -1,4 +1,4 @@
--- 0002: the Players module (stage 3).
+-- 0002: the Players module.
 -- Segments, campaigns and VIP levels are computed by the functions in
 -- db/functions/players.sql. This migration adds the two tables they fill,
 -- indexes for their lookups and the rights n8n needs to run them.

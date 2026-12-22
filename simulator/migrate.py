@@ -1,4 +1,4 @@
-"""Bring the database up to date: stage 1 schema, migrations, SQL functions.
+"""Bring the database up to date: base schema, migrations, SQL functions.
 
 Usage: python -m simulator.migrate
 """

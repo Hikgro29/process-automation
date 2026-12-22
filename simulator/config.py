@@ -133,7 +133,7 @@ NICK_NOUNS = [
     "Spring",
 ]
 
-# Stage 3: the simulated effect of the campaigns in the history. Without a push
+# Players module: the simulated effect of the campaigns in the history. Without a push
 # some players reach the goal anyway; with a push more do. The evaluation does
 # not know these numbers: it finds the difference from the control group.
 CAMPAIGN_HISTORY_DAYS = 30

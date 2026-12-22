@@ -1,4 +1,4 @@
--- 0001: the Partners module (stage 2).
+-- 0001: the Partners module.
 -- The database owns the identity of each creator: the keys that merge duplicate
 -- applications, the score, the manager and the notification marks. People work
 -- in the "Applications" sheet; n8n copies their status edits back every hour.

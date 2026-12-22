@@ -63,7 +63,7 @@ def connect(url: str | None = None) -> psycopg.Connection:
 def apply_schema(conn: psycopg.Connection) -> list[str]:
     """Bring the database up to date; return the migrations applied now.
 
-    The stage 1 schema comes first, then the pending migrations, then the SQL
+    The base schema comes first, then the pending migrations, then the SQL
     functions. Safe to call again. Everything is committed when it returns.
     """
     conn.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
