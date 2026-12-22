@@ -32,7 +32,7 @@ HISTORY_TABLES = [
     "player_messages",
     "vip_players",
     "campaign_results",
-    "store_reviews",
+    "store_reviews",  # stays empty: see db/schema.sql
 ]
 # Tables filled by the history; their id counters must continue after it.
 HISTORY_IDENTITY_TABLES = ["players", "sessions", "payments", "ad_views", "game_events"]
