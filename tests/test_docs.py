@@ -32,7 +32,9 @@ CODE_SPAN = re.compile(r"`[^`\n]*`")
 IMAGE = re.compile(
     r'!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)|<img\b[^>]*\bsrc="([^"]+)"'
 )
-LINK = re.compile(r'(?<!!)\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)')
+LINK = re.compile(
+    r'(?<!!)\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)|<a\b[^>]*\bhref="([^"]+)"'
+)
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)  # https:, mailto: ...
 MAKE = re.compile(r"\bmake ([a-z0-9][a-z0-9-]*)")
 TARGET = re.compile(r"^([A-Za-z0-9][\w.-]*)\s*:(?!=)", re.MULTILINE)
@@ -124,9 +126,12 @@ def test_every_image_of_a_page_exists(page):
     assert not missing, f"{name(page)} shows images that do not exist: {missing}"
 
 
-def test_every_image_file_is_shown_once_per_page_set():
+def test_every_image_file_is_shown_without_repeats():
+    """Every file in docs/img is shown: at most once on the module pages
+    together and at most once in each README, which may repeat an image of a
+    module page."""
     on_pages = Counter(image for page in PAGES for image in images(page))
-    in_readmes = [Counter(images(readme)) for readme in READMES]
+    in_readmes = {readme: Counter(images(readme)) for readme in READMES}
     files = sorted(
         path.resolve()
         for path in IMAGES.iterdir()
@@ -138,9 +143,12 @@ def test_every_image_file_is_shown_once_per_page_set():
             wrong.append(
                 f"{path.name}: shown {on_pages[path]} times on the module pages"
             )
-        if any(shown[path] > 1 for shown in in_readmes):
-            wrong.append(f"{path.name}: shown twice in one README")
-        if not on_pages[path] and not any(shown[path] for shown in in_readmes):
+        for readme, shown in in_readmes.items():
+            if shown[path] > 1:
+                wrong.append(
+                    f"{path.name}: shown {shown[path]} times in {name(readme)}"
+                )
+        if not on_pages[path] and not any(s[path] for s in in_readmes.values()):
             wrong.append(f"{path.name}: shown on no page")
     assert not wrong, "; ".join(wrong)
 
@@ -154,7 +162,8 @@ def test_both_readmes_show_the_same_images():
 def test_every_link_inside_the_repository_leads_to_a_file_and_a_heading(page):
     broken = []
     for line in prose_lines(page):
-        for target in LINK.findall(line):
+        for markdown, html in LINK.findall(line):
+            target = markdown or html
             if SCHEME.match(target):
                 continue
             path, _, anchor = target.partition("#")
