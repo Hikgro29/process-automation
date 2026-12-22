@@ -2,12 +2,14 @@
 
 A visitor of the repository reads docs/partners.md, docs/players.md,
 README.md and its Russian copy README.ru.md. Every image a page shows must
-exist, and every file in docs/img must be shown exactly once, on one page.
-Every link inside the repository must lead to a file, and its #anchor to a
-heading of that file. Every make command a page names must be in the
-Makefile, and the only email domain is example.com. A page that still waits
-for a text, a number or an image of a live run carries the marker
-TODO(live), and this check keeps it from being committed half done.
+exist, and every file in docs/img must be shown: at most once on the module
+pages together and at most once in each README. A README may repeat an
+image of a module page, and both READMEs show the same images. Every link
+inside the repository must lead to a file, and its #anchor to a heading of
+that file. Every make command a page names must be in the Makefile, and the
+only email domain is example.com. A page that still waits for a text, a
+number or an image of a live run carries the marker TODO(live), and this
+check keeps it from being committed half done.
 """
 
 import re
@@ -21,7 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 IMAGES = DOCS / "img"
 PAGES = [DOCS / "partners.md", DOCS / "players.md"]
-PUBLIC = [*PAGES, ROOT / "README.md", ROOT / "README.ru.md"]
+READMES = [ROOT / "README.md", ROOT / "README.ru.md"]
+PUBLIC = [*PAGES, *READMES]
 
 FENCE = re.compile(r"^\s*(```|~~~)")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
@@ -121,17 +124,30 @@ def test_every_image_of_a_page_exists(page):
     assert not missing, f"{name(page)} shows images that do not exist: {missing}"
 
 
-def test_every_image_file_is_shown_exactly_once():
-    shown = Counter(image for page in PUBLIC for image in images(page))
+def test_every_image_file_is_shown_once_per_page_set():
+    on_pages = Counter(image for page in PAGES for image in images(page))
+    in_readmes = [Counter(images(readme)) for readme in READMES]
     files = sorted(
         path.resolve()
         for path in IMAGES.iterdir()
         if path.is_file() and not path.name.startswith(".")
     )
-    wrong = [
-        f"{path.name}: shown {shown[path]} times" for path in files if shown[path] != 1
-    ]
+    wrong = []
+    for path in files:
+        if on_pages[path] > 1:
+            wrong.append(
+                f"{path.name}: shown {on_pages[path]} times on the module pages"
+            )
+        if any(shown[path] > 1 for shown in in_readmes):
+            wrong.append(f"{path.name}: shown twice in one README")
+        if not on_pages[path] and not any(shown[path] for shown in in_readmes):
+            wrong.append(f"{path.name}: shown on no page")
     assert not wrong, "; ".join(wrong)
+
+
+def test_both_readmes_show_the_same_images():
+    english, russian = (images(readme) for readme in READMES)
+    assert english == russian
 
 
 @pytest.mark.parametrize("page", PUBLIC, ids=name)

@@ -12,6 +12,18 @@ levels. Each module has demos that check themselves and print PASS or FAIL, and 
 real Telegram messages and Google Sheets. Built with n8n, PostgreSQL, Google Sheets, Telegram, the
 Claude API, Python (the game simulator and the tests) and Docker.
 
+![A creator applies through the website form, then writes on Discord and by email: one row in the CRM sheet, an instant Telegram alert to the manager and "wrote again" notes](docs/img/partners-demo.gif)
+
+<sub>The Partners module in a live demo run: one creator writes through the form, Discord and email
+and stays one partner in the CRM, while the manager gets the alerts in Telegram.</sub>
+
+<p align="center">
+  <a href="docs/players.md#a-night-and-a-morning-step-by-step"><img src="docs/img/readme-telegram.png" alt="Telegram: a task about a whale at risk and a New VIP message for the VIP manager" width="32%"></a>
+  <a href="docs/players.md#google-sheet-clockwork-kingdoms--players-and-reports"><img src="docs/img/readme-vip-tab.png" alt="Google Sheets: the VIP players tab" width="32%"></a>
+  <a href="docs/players.md#in-the-n8n-editor"><img src="docs/img/readme-n8n.png" alt="n8n: part of the Players · Campaigns workflow" width="32%"></a>
+</p>
+<p align="center"><sub>The Players module: tasks for the VIP manager in Telegram · the VIP players tab · the Campaigns workflow in n8n</sub></p>
+
 **Contents:** [What it automates](#what-it-automates) · [The modules](#the-modules) ·
 [How it fits together](#how-it-fits-together) · [Reliability](#reliability) ·
 [Run it locally](#run-it-locally) · [Designed, not built](#designed-not-built) ·
