@@ -387,7 +387,7 @@ What was accepted is not lost:
 
 - **The history does not congratulate VIP level-ups.** `make backfill` gives the levels without any messages.
 - **`make live` does not simulate an answer to the campaigns,** so a week with live days shows a smaller effect.
-- **`make live` adds no new players** (stage 4 will). More than 6 days after the last `make backfill`, the "all five stages" check of `make demo-night-and-morning` fails: nobody is `new`.
+- **`make live` adds no new players.** More than 6 days after the last `make backfill`, the "all five stages" check of `make demo-night-and-morning` fails: nobody is `new`.
 - **`make backfill` and the demos read the templates in `sheets/players/`,** not the real sheet. If the team changes the VIP thresholds in the real sheet, the next 03:30 check may move players up to match, and `make demo-vip-level-up` still expects the template's numbers.
 - **`make backfill` removes the VIP manager's contacts and notes.** It replaces the players, and their list rows with them; the next Night writes the tab again without them. It is the one path that removes her edits.
 
@@ -609,4 +609,4 @@ live: 20x speed, 2,466 players who played in the last 7 days, 296 of them payers
 live: stopped after 1 min: 91 sessions, 1 payment, 0 level-ups
 ```
 
-If n8n does not answer, the payment stays in the database, its line says `n8n unreachable (the nightly check will catch it)`, and the 03:30 check raises the level. There are no new installs, stage 4 adds them, and no catch-up of the days since the history ended.
+If n8n does not answer, the payment stays in the database, its line says `n8n unreachable (the nightly check will catch it)`, and the 03:30 check raises the level. There are no new installs and no catch-up of the days since the history ended.
