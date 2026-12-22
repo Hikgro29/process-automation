@@ -1,8 +1,7 @@
 """What the commands of the simulator share.
 
-positive_int lived in simulator.backfill. The partner history and the live
-mode need it too, and simulator.backfill imports the Players history, which
-imports the partner history: here nobody imports a command module for it.
+Helpers that several command modules use, such as positive_int. They live
+here so that no command module has to import another one to get them.
 """
 
 from __future__ import annotations

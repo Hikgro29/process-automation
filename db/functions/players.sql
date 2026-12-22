@@ -2,8 +2,9 @@
 --
 -- n8n reads the tabs of the "Players and reports" sheet and passes them to
 -- these functions as they are: an array of rows keyed by the header, every
--- cell as text or a number. A mistake in a tab raises an error that names the
--- tab and the cell, so the team sees it instead of a silently wrong result.
+-- cell as text or a number. Most mistakes in a tab raise an error that names
+-- the tab and the cell, so the team sees them instead of a silently wrong
+-- result; the docs list the exceptions.
 -- Such functions are STABLE, never IMMUTABLE: PostgreSQL may evaluate an
 -- IMMUTABLE call with constant arguments early, while planning a query, even
 -- in a CASE branch that never runs, and its error would stop the whole query.

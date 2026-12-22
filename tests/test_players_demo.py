@@ -990,7 +990,13 @@ def test_the_day_finds_pushes_that_go_against_the_players_settings(conn, add_pla
     fine = add_player(nickname="Fine")
     silent = add_player(nickname="Silent", push_enabled=False)
     foreign = add_player(nickname="Foreign", language="en")
+    # Each row the check must leave out belongs to a player of its own, who
+    # would be reported if the filter that leaves the row out were missing.
+    quiet = add_player(nickname="Quiet", push_enabled=False)
+    whale = add_player(nickname="Whale", push_enabled=False)
+    stranger = add_player(nickname="Stranger", language="en")
     other = add_player(nickname="Other")
+    later = add_player(nickname="Later")
     game = as_demo(conn)
 
     def message(player, campaign, channel, created_at=MOMENT, language="ro"):
@@ -1011,12 +1017,12 @@ def test_the_day_finds_pushes_that_go_against_the_players_settings(conn, add_pla
     message(fine, "comeback_gift", "push")  # in the player's language, pushes on
     message(silent, "comeback_gift", "push")  # pushes off
     message(foreign, "favourite_pack", "push")  # ro for a player of en
-    message(silent, "favourite_pack", "none")  # a control row: nothing is sent
-    message(silent, "whale_at_risk", "telegram_demo")  # a task, not a push
-    message(foreign, "vip_level_up", "push")  # not one of the two push campaigns
-    message(
-        other, "comeback_gift", "push", MOMENT - timedelta(days=1), "xx"
-    )  # yesterday
+    message(quiet, "favourite_pack", "none")  # pushes off, but a control row
+    message(whale, "whale_at_risk", "telegram_demo")  # pushes off, but a task
+    message(stranger, "vip_level_up", "push")  # ro for en, but not a push campaign
+    day = timedelta(days=1)
+    message(other, "comeback_gift", "push", MOMENT - day, "xx")  # yesterday
+    message(later, "comeback_gift", "push", MOMENT + day, "xx")  # tomorrow
     marks = {"log": 0, "first": 0, "second": 0, "third": 0}
     rows = morning_rows(game, DAY, MOMENT, Decimal("7"), Decimal("10"), marks)
     assert rows["bad_pushes"] == [silent, foreign]
