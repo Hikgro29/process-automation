@@ -1,5 +1,7 @@
 # Clockwork Kingdoms — automation portfolio
 
+**English** · [Русский](README.ru.md)
+
 > This is a **demo on simulated data**: Clockwork Kingdoms is a fictional mobile strategy game, and
 > every player, creator, payment and message here is made up.
 

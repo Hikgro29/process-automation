@@ -1,13 +1,13 @@
 """The public pages: images, links, make commands and email addresses.
 
-A visitor of the repository reads docs/partners.md, docs/players.md and the
-README. Every image a page shows must exist, and every file in docs/img
-must be shown exactly once, on one page. Every link inside the repository
-must lead to a file, and its #anchor to a heading of that file. Every make
-command a page names must be in the Makefile, and the only email domain is
-example.com. A page that still waits for a text, a number or an image of a
-live run carries the marker TODO(live), and this check keeps it from being
-committed half done.
+A visitor of the repository reads docs/partners.md, docs/players.md,
+README.md and its Russian copy README.ru.md. Every image a page shows must
+exist, and every file in docs/img must be shown exactly once, on one page.
+Every link inside the repository must lead to a file, and its #anchor to a
+heading of that file. Every make command a page names must be in the
+Makefile, and the only email domain is example.com. A page that still waits
+for a text, a number or an image of a live run carries the marker
+TODO(live), and this check keeps it from being committed half done.
 """
 
 import re
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 IMAGES = DOCS / "img"
 PAGES = [DOCS / "partners.md", DOCS / "players.md"]
-PUBLIC = [*PAGES, ROOT / "README.md"]
+PUBLIC = [*PAGES, ROOT / "README.md", ROOT / "README.ru.md"]
 
 FENCE = re.compile(r"^\s*(```|~~~)")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
