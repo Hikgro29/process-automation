@@ -35,7 +35,13 @@ from psycopg.types.json import Jsonb
 from simulator import config as cfg
 from simulator.db import connect
 from simulator.demo import N8N_URL, POLL_S, db_now, free_nickname, report, run_workflow
-from simulator.live import PAYMENT_SQL, PAYMENT_WEBHOOK, notify_payment, webhook_token
+from simulator.live import (
+    NOTIFY_TIMEOUT_S,
+    PAYMENT_SQL,
+    PAYMENT_WEBHOOK,
+    notify_payment,
+    webhook_token,
+)
 from simulator.model import money, net_amount, transaction_id
 from simulator.partner_history import STUDIO_TIME
 from simulator.players_history import count_text, load_tab, session_length
@@ -76,6 +82,12 @@ PLATINUM_PAY_DAYS = range(60, 9, -5)  # a purchase 60, 55, ..., 10 days ago
 PLATINUM_PACKS = ("crystals_medium", "crystals_large") + ("crystals_huge",) * 9
 NEW_PACK = "crystals_huge"  # the purchase of the demo: $479.89 + $49.99 = $529.88
 NEW_VIP_WAIT_S = 30  # n8n answers the game first, then tells the VIP manager
+
+# A demo run takes about a minute. players-night-and-morning does not start when
+# a campaign hour begins within this long: the two Campaigns runs would plan
+# different players around it, and the cron run of the hour could write too.
+# So 5 minutes leave room.
+CAMPAIGN_HOUR_MARGIN = timedelta(minutes=5)
 
 GAME_VERSION = cfg.APP_VERSIONS[-1][1]
 SHEET_LINK = re.compile(r"(https://docs\.google\.com/spreadsheets/d/)\S+")
@@ -118,9 +130,22 @@ WHERE campaign = ANY (%(campaigns)s)
   AND created_at >= %(day_start)s AND created_at < %(day_end)s
 GROUP BY campaign
 """
+# The second run of Campaigns wrote what came after the first and before the
+# Daily results: a cron run during the Daily results is not its doing.
 SECOND_RUN_SQL = """
 SELECT count(*) AS n FROM player_messages
-WHERE campaign = ANY (%(campaigns)s) AND id > %(second)s
+WHERE campaign = ANY (%(campaigns)s) AND id > %(second)s AND id <= %(third)s
+"""
+# The pushes of the day that go to a player who turned pushes off or in
+# another language than the player's own. A push goes out in players.language,
+# and neither it nor push_enabled changes after signup.
+BAD_PUSHES_SQL = """
+SELECT coalesce(array_agg(DISTINCT m.player_id ORDER BY m.player_id), '{}') AS players
+FROM player_messages AS m
+JOIN players AS p ON p.id = m.player_id
+WHERE m.campaign = ANY (%(pushes)s) AND m.channel = 'push'
+  AND m.created_at >= %(day_start)s AND m.created_at < %(day_end)s
+  AND (NOT p.push_enabled OR m.language <> p.language)
 """
 # The players of the day's messages who also have another campaign message
 # in the gap before one of them; vip_level_up is not limited.
@@ -275,6 +300,24 @@ def require_campaign_hour(
             f"{first.astimezone(STUDIO_TIME):%H:%M} studio time. Run the demo after that."
         )
     return home
+
+
+def next_campaign_hour(
+    conn, now: datetime, settings: list[dict]
+) -> tuple[datetime, str] | None:
+    """The earliest campaign hour that begins within CAMPAIGN_HOUR_MARGIN after
+    now, in a time zone that has players, with that time zone; None if none.
+
+    Each time zone's hour is campaign_hour_at(), the rule of plan_campaigns().
+    An hour that has begun (due_at <= now) is not "next": "Run now" takes those
+    players already.
+    """
+    coming = []
+    for row in conn.execute("SELECT DISTINCT timezone FROM players"):
+        due_at = campaign_hour_at(conn, now, settings, row["timezone"])
+        if now < due_at <= now + CAMPAIGN_HOUR_MARGIN:
+            coming.append((due_at, row["timezone"]))
+    return min(coming, default=None)
 
 
 def player_nickname(conn, base: str) -> str:
@@ -486,7 +529,7 @@ def morning_rows(
     gap_days and control_pct: message_gap_days and control_share_pct of the
     Settings tab. marks: the newest automation_log id before the Night ("log"),
     the newest player_messages id before the first and before the second
-    campaign run ("first", "second").
+    campaign run ("first", "second"), and after the second ("third").
     """
     params = {
         "day": day,
@@ -516,6 +559,7 @@ def morning_rows(
         "campaigns": campaigns,
         "gap_days": gap_days,
         "control_pct": control_pct,
+        "bad_pushes": conn.execute(BAD_PUSHES_SQL, params).fetchone()["players"],
         "too_close": conn.execute(TOO_CLOSE_SQL, params).fetchone()["players"],
         "second_run": conn.execute(SECOND_RUN_SQL, params).fetchone()["n"],
         "example": conn.execute(EXAMPLE_SQL, params).fetchone(),
@@ -620,6 +664,13 @@ def night_and_morning_results(rows: dict) -> list[tuple[str, str | None]]:
             <= CONTROL_SIGMAS**2 * messages * pct * (100 - pct),
             f"{share:.1f}% is outside {low:.1f}–{high:.1f}%",
         )
+    wrong = rows["bad_pushes"]
+    check(
+        f"every push of {day} went to a player who allows pushes, in the player's language",
+        not wrong,
+        f"a push went to {count_text(len(wrong), 'player', 'players')} with pushes off "
+        f"or another language: {ids_text(wrong)}",
+    )
     close = rows["too_close"]
     check(
         f"no player has two campaign messages within {rows['gap_days']} days",
@@ -653,12 +704,24 @@ def night_and_morning(
     daily results now, then the checks.
 
     conn: autocommit, dict rows. run(workflow_id) runs a workflow to its end,
-    clock() gives the database's now, settings is the Settings tab.
+    clock() gives the database's now, settings is the Settings tab. It stops
+    before the first campaign hour, with stale game data, and when a campaign
+    hour begins within CAMPAIGN_HOUR_MARGIN.
     """
     command = "players-night-and-morning"
     started = clock()
     last_session = require_fresh_data(conn, started, command)
     require_campaign_hour(conn, started, settings, command)
+    coming = next_campaign_hour(conn, started, settings)
+    if coming:
+        due_at, zone = coming
+        at = f"{due_at.astimezone(STUDIO_TIME):%H:%M}"
+        raise SystemExit(
+            f"{command}: the campaign hour of the players in {zone} begins at {at} "
+            "studio time. Two runs of Campaigns around it would plan different players, "
+            "and the check that the second run adds nothing would fail without a "
+            f"fault. Run the demo after {at}."
+        )
     tab = conn.execute(
         "SELECT setting_number(%(tab)s, 'message_gap_days') AS gap_days, "
         "setting_number(%(tab)s, 'control_share_pct') AS control_pct",
@@ -673,6 +736,7 @@ def night_and_morning(
     run_now(run, CAMPAIGNS)
     marks["second"] = last_id(conn, "player_messages")
     run_now(run, CAMPAIGNS, "again")
+    marks["third"] = last_id(conn, "player_messages")
     run_now(run, DAILY)
     rows = morning_rows(
         conn, studio_day(started), started, tab["gap_days"], tab["control_pct"], marks
@@ -830,9 +894,9 @@ def report_payment(
     answer = notify(payment_id)
     if answer is None:
         raise SystemExit(
-            f"{command}: n8n is not reachable at {N8N_URL}: run make up. Payment "
-            f"#{payment_id} stays in the database; the nightly payment check will "
-            "raise the level."
+            f"{command}: n8n did not answer at {N8N_URL} (it is down, or no answer "
+            f"came within {NOTIFY_TIMEOUT_S} s). Payment #{payment_id} stays in the "
+            "database; the nightly payment check will raise the level."
         )
     print(f"  {answer_text(*answer)}")
     return answer

@@ -6,10 +6,13 @@ makes the SQL calls of the workflows of tasks 9-12 and writes their journal
 rows, at a fixed moment.
 """
 
+import json
 import random
+import re
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from psycopg.rows import dict_row
@@ -31,6 +34,7 @@ from simulator.players_demo import (
     make_leaving_whale,
     morning_lines,
     morning_rows,
+    next_campaign_hour,
     night_and_morning,
     night_and_morning_results,
     used_transaction_ids,
@@ -72,22 +76,22 @@ def row_of(rows: list[dict], name: str) -> dict:
     )
 
 
-# What the "Answer" node of Players · VIP level sends the game: these keys of
-# vip_after_payment() and no others. manager_text holds the link to the sheet.
-ANSWER_KEYS = {
-    "found",
-    "changed",
-    "player_id",
-    "nickname",
-    "level",
-    "old_level",
-    "new_level",
-    "level_name",
-    "reward",
-    "total",
-    "push",
-    "new_vip",
-}
+VIP_WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "players-vip.json"
+
+
+def answer_keys() -> set[str]:
+    """What the "Answer" node of Players · VIP level sends the game: the keys of
+    vip_after_payment() listed in its responseBody, in [...].includes(entry[0]),
+    and no others. manager_text holds the link to the sheet."""
+    nodes = json.loads(VIP_WORKFLOW.read_text())["nodes"]
+    [answer] = [node for node in nodes if node["name"] == "Answer"]
+    body = answer["parameters"]["responseBody"]
+    listed = re.search(r"\[([^\]]*)\]\.includes", body)
+    assert listed, "the Answer node no longer lists its keys in [...].includes"
+    return set(re.findall(r"'(\w+)'", listed.group(1)))
+
+
+ANSWER_KEYS = answer_keys()
 
 
 def has_player_id(row: dict) -> bool:
@@ -355,6 +359,52 @@ class SecondRunWritesAgain(FakeN8n):
                     "ORDER BY id LIMIT 1",
                     (self.moment,),
                 )
+
+
+class CronDuringDaily(FakeN8n):
+    """An hourly Campaigns run (the cron) that plans a player while the Daily
+    results run: a message that is nobody's fault in the demo."""
+
+    def daily(self) -> None:
+        with self.database() as conn:
+            conn.execute(
+                "INSERT INTO player_messages (player_id, campaign, cycle_key, channel, "
+                "language, body, created_at) SELECT id, 'comeback_gift', 'cron', 'push', "
+                "language, 'A cron message', %s FROM players WHERE id NOT IN "
+                "(SELECT player_id FROM player_messages) ORDER BY id LIMIT 1",
+                (self.moment,),
+            )
+        super().daily()
+
+
+class WrongLanguagePush(FakeN8n):
+    """Campaigns whose first run also writes a push in a language the player
+    does not have: favourite_pack, in "xx", for the first player with no message."""
+
+    def campaigns(self) -> None:
+        super().campaigns()
+        if self.calls.count(CAMPAIGNS) == 1:
+            with self.database() as conn:
+                conn.execute(
+                    "INSERT INTO player_messages (player_id, campaign, cycle_key, channel, "
+                    "language, body, created_at) SELECT id, 'favourite_pack', 'wrong', "
+                    "'push', 'xx', 'A wrong push', %s FROM players WHERE id NOT IN "
+                    "(SELECT player_id FROM player_messages) ORDER BY id LIMIT 1",
+                    (self.moment,),
+                )
+
+
+class RealTimeN8n(FakeN8n):
+    """Each n8n execute starts 10 s after the last, as the CLI does: the clock
+    of n8n moves on while the demo runs."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.start = self.moment
+
+    def run(self, workflow_id: str) -> None:
+        self.moment = self.start + timedelta(seconds=10 * (len(self.calls) + 1))
+        super().run(workflow_id)
 
 
 class SummaryNotLogged(FakeN8n):
@@ -635,6 +685,47 @@ def test_the_campaign_hour_comes_from_the_settings_tab(conn, player_settings):
     assert due_timezone(game, before + timedelta(minutes=1), player_settings) == ALMATY
 
 
+ALMATY_HOUR = datetime(2026, 12, 21, 5, 0, tzinfo=UTC)  # 10:00 in Almaty
+CHISINAU_HOUR = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)  # 10:00 in Chisinau
+
+
+@pytest.mark.parametrize(
+    "moment, expected",
+    [
+        (datetime(2026, 12, 21, 4, 54, 59, tzinfo=UTC), None),  # 5 min 1 s before
+        (datetime(2026, 12, 21, 4, 55, tzinfo=UTC), (ALMATY_HOUR, "Asia/Almaty")),
+        (datetime(2026, 12, 21, 4, 59, 59, tzinfo=UTC), (ALMATY_HOUR, "Asia/Almaty")),
+        (ALMATY_HOUR, None),  # begun: "Run now" takes those players
+        (datetime(2026, 12, 21, 5, 0, 30, tzinfo=UTC), None),
+        (datetime(2026, 12, 21, 7, 54, 59, tzinfo=UTC), None),
+        (datetime(2026, 12, 21, 7, 55, tzinfo=UTC), (CHISINAU_HOUR, "Europe/Chisinau")),
+        (CHISINAU_HOUR, None),
+        (datetime(2026, 12, 21, 8, 0, 30, tzinfo=UTC), None),
+    ],
+)
+def test_the_next_campaign_hour_is_the_one_that_begins_within_five_minutes(
+    conn, add_player, player_settings, moment, expected
+):
+    add_player(timezone="Europe/Chisinau")
+    add_player(timezone="Asia/Almaty")
+    assert next_campaign_hour(as_demo(conn), moment, player_settings) == expected
+
+
+def test_the_next_campaign_hour_looks_at_the_time_zones_with_players_and_the_tab(
+    conn, add_player, player_settings
+):
+    add_player(timezone="Europe/Chisinau")
+    game = as_demo(conn)
+    almaty = datetime(2026, 12, 21, 4, 57, tzinfo=UTC)
+    assert next_campaign_hour(game, almaty, player_settings) is None  # nobody in Almaty
+    row_of(player_settings, "campaign_local_hour")["Value"] = "11"
+    eleven = datetime(2026, 12, 21, 8, 57, tzinfo=UTC)  # 11:00 in Chisinau: 09:00 UTC
+    assert next_campaign_hour(game, eleven, player_settings) == (
+        datetime(2026, 12, 21, 9, 0, tzinfo=UTC),
+        "Europe/Chisinau",
+    )
+
+
 # --- the checks, on sample rows --------------------------------------------
 
 
@@ -655,6 +746,7 @@ def morning_sample() -> dict:
         },
         "gap_days": Decimal("7"),
         "control_pct": Decimal("10"),
+        "bad_pushes": [],
         "too_close": [],
         "second_run": 0,
         "example": {
@@ -677,6 +769,11 @@ def test_the_night_and_the_morning_pass_when_every_check_holds():
         ("RFM for each of 617 payers and nobody else", None),
         ("campaign messages of Dec 21: 110, 110 of them from this run", None),
         ("control group 10.1% of 109 messages, expected 10% ± 8.6%", None),
+        (
+            "every push of Dec 21 went to a player who allows pushes, "
+            "in the player's language",
+            None,
+        ),
         ("no player has two campaign messages within 7 days", None),
         ("the second run of Campaigns added nothing", None),
         ("the daily summary went to Telegram: summary_sent ok", None),
@@ -764,6 +861,23 @@ def test_the_control_share_is_judged_within_three_standard_deviations():
     )
 
 
+def test_the_morning_fails_on_a_push_against_the_players_settings():
+    rows = morning_sample()
+    rows["bad_pushes"] = [4, 9]
+    assert problems(night_and_morning_results(rows)) == [
+        "a push went to 2 players with pushes off or another language: #4, #9"
+    ]
+    rows["bad_pushes"] = [7]
+    assert problems(night_and_morning_results(rows)) == [
+        "a push went to 1 player with pushes off or another language: #7"
+    ]
+    rows["bad_pushes"] = list(range(1, 9))
+    assert problems(night_and_morning_results(rows)) == [
+        "a push went to 8 players with pushes off or another language: "
+        "#1, #2, #3, #4, #5 and 3 more"
+    ]
+
+
 def test_the_morning_fails_on_two_messages_in_a_week_a_second_run_or_no_summary():
     rows = morning_sample()
     rows["too_close"] = [4]
@@ -801,7 +915,7 @@ def test_the_day_finds_players_without_a_segment_and_rfm_where_it_does_not_belon
     add_player(
         nickname="Later", registered_at=MOMENT + timedelta(minutes=1)
     )  # after the start
-    marks = {"log": 0, "first": 0, "second": 0}
+    marks = {"log": 0, "first": 0, "second": 0, "third": 0}
     rows = morning_rows(as_demo(conn), DAY, MOMENT, Decimal("7"), Decimal("10"), marks)
     assert (rows["players"], rows["no_segment"]) == (5, [missing])
     assert (rows["payers"], rows["payers_without_rfm"]) == (2, [half])
@@ -841,7 +955,7 @@ def test_the_day_counts_campaign_messages_and_the_gap_as_the_campaigns_do(
     message(ann, "comeback_gift", "none", MOMENT, "Gift for Ann")  # the control group
     message(bob, "comeback_gift", "push", MOMENT, "Gift for Bob")
     message(cid, "comeback_gift", "push", MOMENT, "Gift for Cid")
-    marks = {"log": 0, "first": first, "second": first + 4}
+    marks = {"log": 0, "first": first, "second": first + 4, "third": first + 4}
     rows = morning_rows(game, DAY, MOMENT, Decimal("7"), Decimal("10"), marks)
     assert rows["campaigns"] == {
         "comeback_gift": {
@@ -869,6 +983,65 @@ def test_the_day_counts_campaign_messages_and_the_gap_as_the_campaigns_do(
     assert rows["too_close"] == [bob]
     assert rows["example"] == {"language": "ro", "body": "Gift for Bob"}
     assert rows["second_run"] == 0
+
+
+def test_the_day_finds_pushes_that_go_against_the_players_settings(conn, add_player):
+    fine = add_player(nickname="Fine")
+    silent = add_player(nickname="Silent", push_enabled=False)
+    foreign = add_player(nickname="Foreign", language="en")
+    other = add_player(nickname="Other")
+    game = as_demo(conn)
+
+    def message(player, campaign, channel, created_at=MOMENT, language="ro"):
+        game.execute(
+            "INSERT INTO player_messages (player_id, campaign, cycle_key, channel, language, "
+            "body, is_control, created_at) VALUES (%s, %s, %s, %s, %s, 'Text', %s, %s)",
+            (
+                player,
+                campaign,
+                f"{campaign}-{created_at:%d}",
+                channel,
+                language,
+                channel == "none",
+                created_at,
+            ),
+        )
+
+    message(fine, "comeback_gift", "push")  # in the player's language, pushes on
+    message(silent, "comeback_gift", "push")  # pushes off
+    message(foreign, "favourite_pack", "push")  # ro for a player of en
+    message(silent, "favourite_pack", "none")  # a control row: nothing is sent
+    message(silent, "whale_at_risk", "telegram_demo")  # a task, not a push
+    message(foreign, "vip_level_up", "push")  # not one of the two push campaigns
+    message(
+        other, "comeback_gift", "push", MOMENT - timedelta(days=1), "xx"
+    )  # yesterday
+    marks = {"log": 0, "first": 0, "second": 0, "third": 0}
+    rows = morning_rows(game, DAY, MOMENT, Decimal("7"), Decimal("10"), marks)
+    assert rows["bad_pushes"] == [silent, foreign]
+
+
+def test_the_second_run_counts_what_came_between_its_marks(conn, add_player):
+    players = [add_player(nickname=f"Player{n}") for n in range(4)]
+    game = as_demo(conn)
+    marks = {"log": 0}
+    for name, player in zip(("first", "second", "third"), players):
+        game.execute(
+            "INSERT INTO player_messages (player_id, campaign, cycle_key, channel, "
+            "language, body, created_at) VALUES (%s, 'comeback_gift', 'k', 'push', "
+            "'ro', 'Text', %s)",
+            (player, MOMENT),
+        )
+        marks[name] = last_id(game, "player_messages")  # after the message
+    game.execute(
+        "INSERT INTO player_messages (player_id, campaign, cycle_key, channel, "
+        "language, body, created_at) VALUES (%s, 'comeback_gift', 'k', 'push', "
+        "'ro', 'Text', %s)",
+        (players[3], MOMENT),
+    )  # after the third mark: a cron run during the Daily results
+    rows = morning_rows(game, DAY, MOMENT, Decimal("7"), Decimal("10"), marks)
+    assert rows["campaigns"]["comeback_gift"]["messages"] == 4
+    assert rows["second_run"] == 1  # the one between "second" and "third"
 
 
 def test_ids_are_shown_five_at_most():
@@ -1030,6 +1203,12 @@ def journal(conn, workflow: str) -> list[tuple]:
     ]
 
 
+def test_the_fakes_answer_keys_are_read_from_the_workflow():
+    assert ANSWER_KEYS  # the Answer node lists its keys
+    assert {"found", "changed", "player_id", "new_vip"} <= ANSWER_KEYS
+    assert not ANSWER_KEYS & {"manager_text", "reason"}
+
+
 def test_the_webhook_answers_with_the_keys_of_the_workflow_and_nothing_else(
     conn, add_player, add_payment, vip_level_rows, n8n
 ):
@@ -1047,10 +1226,7 @@ def test_the_webhook_answers_with_the_keys_of_the_workflow_and_nothing_else(
     fake = n8n()
     status, answer = fake.notify(bought)
     assert status == 200
-    assert set(answer) == {
-        "found", "changed", "player_id", "nickname", "old_level", "new_level",
-        "level_name", "reward", "total", "push", "new_vip",
-    }  # fmt: skip
+    assert set(answer) == ANSWER_KEYS - {"level"}  # a level-up answer has no "level"
     assert fake.answered[0]["manager_text"].startswith("👑 New VIP · for Daria Ceban")
     assert "manager_text" not in answer
     # A payment that failed comes back with a reason, which the game never sees.
@@ -1179,10 +1355,12 @@ def test_the_night_and_the_morning_pass_with_the_workflows_doing_their_job(
         "PASS  RFM for each of 2 payers and nobody else",
         "PASS  campaign messages of Dec 21: 122, 122 of them from this run",
         "PASS  control group 8.3% of 121 messages, expected 10% ± 8.2%",
+        "PASS  every push of Dec 21 went to a player who allows pushes, "
+        "in the player's language",
         "PASS  no player has two campaign messages within 7 days",
         "PASS  the second run of Campaigns added nothing",
         "PASS  the daily summary went to Telegram: summary_sent ok",
-        "players-night-and-morning: PASS (8 checks)",
+        "players-night-and-morning: PASS (9 checks)",
     ]
     # Telegram: the whale task, then the summary of yesterday, which had no campaigns.
     assert [text.splitlines()[0] for text in fake.telegram] == [
@@ -1210,7 +1388,7 @@ def test_the_morning_counts_the_whole_day_when_an_hourly_run_came_first(
     night_and_morning(game, n8n().run, lambda: MOMENT, player_settings)
     out = lines(capsys)
     assert "PASS  campaign messages of Dec 21: 5, 0 of them from this run" in out
-    assert out[-1] == "players-night-and-morning: PASS (8 checks)"
+    assert out[-1] == "players-night-and-morning: PASS (9 checks)"
 
 
 def test_the_night_and_the_morning_fail_when_the_night_writes_nothing(
@@ -1241,7 +1419,7 @@ def test_the_night_and_the_morning_fail_when_the_night_writes_nothing(
         "FAIL  campaign messages of Dec 21: 0, 0 of them from this run: "
         "no campaign message on Dec 21",
     ]
-    assert out[-1] == "players-night-and-morning: FAIL (4 of 8 checks failed)"
+    assert out[-1] == "players-night-and-morning: FAIL (4 of 9 checks failed)"
 
 
 def test_the_night_and_the_morning_fail_when_a_second_run_writes_again(
@@ -1292,6 +1470,77 @@ def test_the_night_and_the_morning_fail_without_the_summary_in_the_journal(
     ]
 
 
+def test_the_night_and_the_morning_fail_on_a_summary_row_from_before_the_demo(
+    conn,
+    add_player,
+    add_sessions,
+    add_payment,
+    player_settings,
+    vip_level_rows,
+    n8n,
+    capsys,
+):
+    game = small_game(
+        conn, add_player, add_sessions, add_payment, vip_level_rows, sleepers=3
+    )
+    game.execute(
+        "INSERT INTO automation_log (workflow, action, result) "
+        "VALUES ('players-daily', 'summary_sent', 'ok')"
+    )  # yesterday's
+    with pytest.raises(SystemExit):
+        night_and_morning(
+            game, n8n(SummaryNotLogged).run, lambda: MOMENT, player_settings
+        )
+    assert [line for line in lines(capsys) if line.startswith("FAIL")] == [
+        "FAIL  the daily summary went to Telegram: summary_sent ok: "
+        "no summary_sent row since the demo started"
+    ]
+
+
+def test_the_night_and_the_morning_fail_when_a_push_goes_against_the_players_language(
+    conn,
+    add_player,
+    add_sessions,
+    add_payment,
+    player_settings,
+    vip_level_rows,
+    n8n,
+    capsys,
+):
+    game = small_game(
+        conn, add_player, add_sessions, add_payment, vip_level_rows, sleepers=3
+    )
+    with pytest.raises(SystemExit):
+        night_and_morning(
+            game, n8n(WrongLanguagePush).run, lambda: MOMENT, player_settings
+        )
+    out = lines(capsys)
+    assert [line for line in out if line.startswith("FAIL")] == [
+        "FAIL  every push of Dec 21 went to a player who allows pushes, in the player's "
+        "language: a push went to 1 player with pushes off or another language: #1"
+    ]
+    assert out[-1] == "players-night-and-morning: FAIL (1 of 9 checks failed)"
+
+
+def test_the_night_and_the_morning_pass_when_a_cron_run_plans_players_during_the_daily_results(
+    conn,
+    add_player,
+    add_sessions,
+    add_payment,
+    player_settings,
+    vip_level_rows,
+    n8n,
+    capsys,
+):
+    game = small_game(
+        conn, add_player, add_sessions, add_payment, vip_level_rows, sleepers=3
+    )
+    night_and_morning(game, n8n(CronDuringDaily).run, lambda: MOMENT, player_settings)
+    out = lines(capsys)
+    assert "PASS  the second run of Campaigns added nothing" in out
+    assert out[-1] == "players-night-and-morning: PASS (9 checks)"
+
+
 def test_the_night_and_the_morning_stop_on_stale_game_data(
     conn, add_player, add_sessions, player_settings, n8n
 ):
@@ -1315,6 +1564,76 @@ def test_the_night_and_the_morning_stop_before_the_first_campaign_hour(
     with pytest.raises(SystemExit, match="players-night-and-morning: too early"):
         night_and_morning(as_demo(conn), fake.run, lambda: early, player_settings)
     assert fake.calls == []
+
+
+def test_the_night_and_the_morning_stop_just_before_a_campaign_hour(
+    conn, add_player, add_sessions, player_settings, n8n
+):
+    add_sessions(add_player(timezone="Europe/Chisinau"), *EVENINGS)
+    near = datetime(2026, 12, 21, 7, 58, tzinfo=UTC)  # 09:58 studio time
+    fake = n8n(moment=near)
+    with pytest.raises(SystemExit) as stopped:
+        night_and_morning(as_demo(conn), fake.run, lambda: near, player_settings)
+    assert str(stopped.value) == (
+        "players-night-and-morning: the campaign hour of the players in Europe/Chisinau "
+        "begins at 10:00 studio time. Two runs of Campaigns around it would plan "
+        "different players, and the check that the second run adds nothing would fail "
+        "without a fault. Run the demo after 10:00."
+    )
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        datetime(
+            2026, 12, 21, 7, 54, 30, tzinfo=UTC
+        ),  # 09:54:30, the run ends before 10:00
+        datetime(2026, 12, 21, 8, 0, 30, tzinfo=UTC),  # 10:00:30, the hour has begun
+    ],
+)
+def test_the_night_and_the_morning_run_outside_the_margin_while_n8n_takes_its_time(
+    conn,
+    add_player,
+    add_sessions,
+    add_payment,
+    db_url,
+    player_settings,
+    campaign_rows,
+    vip_level_rows,
+    capsys,
+    start,
+):
+    game = small_game(
+        conn, add_player, add_sessions, add_payment, vip_level_rows, sleepers=40
+    )
+    fake = RealTimeN8n(db_url, start, player_settings, campaign_rows, vip_level_rows)
+    night_and_morning(game, fake.run, lambda: start, player_settings)
+    assert lines(capsys)[-1] == "players-night-and-morning: PASS (9 checks)"
+
+
+def test_the_whale_leaving_stops_on_stale_game_data(
+    conn, add_player, add_sessions, player_settings, vip_level_rows, n8n
+):
+    add_sessions(add_player(), "2026-12-19 17:00+00")  # 40 hours before MOMENT
+    fake = n8n()
+    game = as_demo(conn)
+    with pytest.raises(SystemExit) as stopped:
+        whale_leaving(
+            game,
+            fake.run,
+            lambda: MOMENT,
+            random.Random(1),
+            player_settings,
+            vip_level_rows,
+        )
+    assert str(stopped.value) == (
+        "players-whale-leaving: no new game data since Dec 19, 19:00 (studio time), "
+        "so the Night would not recalculate the segments. "
+        "Run make backfill or make live first."
+    )
+    assert fake.calls == []
+    assert value(game, "SELECT count(*) AS v FROM players") == 1  # no whale made
 
 
 def test_the_whale_leaving_stops_before_the_first_campaign_hour(
@@ -1471,6 +1790,26 @@ def test_the_vip_level_up_fails_when_the_manager_message_never_comes(
     ]
 
 
+def test_the_vip_level_up_fails_on_a_new_vip_row_from_before_the_demo(
+    conn, add_player, vip_level_rows, n8n, capsys
+):
+    add_player()  # the game's kingdom: player 1, so GoldenCog becomes player 2
+    conn.execute(
+        "INSERT INTO automation_log (workflow, entity_type, entity_id, action, result) "
+        "VALUES ('players-vip', 'player', '2', 'new_vip_sent', 'ok')"
+    )  # a row of an older history, for the id the new player gets
+    fake = n8n(NewVipNotSent)
+    with pytest.raises(SystemExit):
+        vip_level_up(
+            as_demo(conn), fake.notify, lambda: MOMENT, fake.sleep, random.Random(2),
+            vip_level_rows,
+        )  # fmt: skip
+    assert fake.sleeps == 15
+    assert [line for line in lines(capsys) if line.startswith("FAIL")] == [
+        "FAIL  new_vip_sent ok: no new_vip_sent row within 30 s of the answer"
+    ]
+
+
 def test_the_vip_level_up_fails_when_the_same_payment_levels_up_again(
     conn, add_player, vip_level_rows, n8n, capsys
 ):
@@ -1502,8 +1841,9 @@ def test_the_vip_level_up_stops_when_n8n_is_unreachable(
             vip_level_rows,
         )
     assert str(stopped.value) == (
-        f"players-vip-level-up: n8n is not reachable at {N8N_URL}: run make up. "
-        "Payment #12 stays in the database; the nightly payment check will raise the level."
+        f"players-vip-level-up: n8n did not answer at {N8N_URL} (it is down, or no "
+        "answer came within 30 s). Payment #12 stays in the database; the nightly "
+        "payment check will raise the level."
     )
     assert (
         value(game, "SELECT vip_level AS v FROM players WHERE nickname = 'GoldenCog'")
