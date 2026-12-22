@@ -4,7 +4,7 @@ Customer segmentation, RFM, churn risk, win-back campaigns and VIP loyalty for t
 
 > Demo on simulated data. Clockwork Kingdoms is a fictional game: every player, payment, manager and message on this page is made up. More about the project in the [README](../README.md).
 
-Every night the database gives each player a stage, a value and a churn risk. In the morning, win-back campaigns go out at 10:00 in each player's own time zone, and a control group shows whether they work. A whale who is about to leave becomes a task for a person, the VIP manager, instead of a push. After every payment a player may reach a new VIP level and get its reward; the players of the top level get the VIP manager.
+Every night the database gives each player a stage, a value and a churn risk. In the morning, win-back campaigns go out at 10:00 in each player's own time zone, and a control group shows whether they work. A whale (a player who pays a lot) who is about to leave becomes a task for a person, the VIP manager, instead of a push. After every payment a player may reach a new VIP level and get its reward; the players of the top level get the VIP manager.
 
 It runs on **n8n** (5 workflows), **PostgreSQL** (every rule is an SQL function covered by tests), **Google Sheets** (the settings, the texts, the VIP levels, the VIP manager's list and the campaign results) and **Telegram** (tasks, reminders and a daily summary for the team, alerts for the admin). This module uses no AI.
 
@@ -79,7 +79,7 @@ Example push (ru): Мы скучаем! Заходите в игру: вас ж�
 
 - `vip_history` gets a row "3 → 4, reward 3,000 crystals";
 - `player_messages` gets a congratulation in their language, outside the 7-day limit of the campaigns;
-- they get the VIP manager and join her list;
+- they get the VIP manager and join her list, which the `VIP players` tab shows after the next Night;
 - Daria Ceban gets a message in the team group:
 
 ```
@@ -102,7 +102,7 @@ In the demo one Telegram group stands for the whole team, so each message starts
 
 ![The team group after the demos: the daily summary, the whale task and the New VIP message](img/players-telegram.png)
 
-![The VIP players tab after the demos: BrassDuke's open task, the new VIPs GoldenCog and GoldenCog2](img/players-vip-tab.png)
+![The VIP players tab after the demos and a run of the Night: BrassDuke's open task, the new VIPs GoldenCog and GoldenCog2](img/players-vip-tab.png)
 
 ### The whole picture
 
@@ -233,7 +233,7 @@ The RFM group `at_risk` is about money: a player who used to buy often and has n
 Each player is compared with their own usual play, not with other players: a player who plays once a week is not at risk after 4 days away, a player who plays every day may be. There are two signals.
 
 - **Drop.** In the last 7 days they played fewer than half the sessions of their usual week. Their usual week comes from their sessions in the 4 weeks before those 7 days, or in a shorter time for a younger player, but never less than a week.
-- **Break.** They have been away longer than two of their usual breaks between days with play, and at least 3 days. Their usual break is the median break of the last 35 days.
+- **Break.** They have been away longer than two of their usual breaks between days with play, and more than 3 days. Their usual break is the median break of the last 35 days.
 
 Both signals give `high`, one gives `medium`, none gives `low`. New players get no churn risk, because they have no usual play yet, and neither do churned ones, because they are already gone. Sleeping players keep theirs: the task about a whale at risk depends on it.
 
@@ -316,11 +316,11 @@ After every payment, the player's successful payments over all time, before the 
 - **Levels never go down.** If the team raises a threshold in the sheet, players who already reached the level keep it.
 - **A jump pays every level passed.** A player who has paid $4.99 and then buys the $49.99 pack has $54.98 in all: they go from level 0 to 2 and get the rewards of Bronze and Silver, 400 crystals.
 - **One level-up, one transaction.** It writes the `vip_history` row with the reward, the new level in `players.vip_level`, a congratulation in the player's language and, at the top level, the VIP manager. The congratulation goes out as a push, or is only written (channel `none`) when the player has turned pushes off, and the 7-day limit of the campaigns does not apply to it.
-- **The top level gets the VIP manager** named in `vip_manager` of the `Settings` tab. The player joins her list, `vip_players`, and she gets the "New VIP" message. If her list has no contact date for them 2 days later (`vip_contact_days`), the 11:00 run sends her one reminder.
+- **The top level gets the VIP manager** named in `vip_manager` of the `Settings` tab. The player joins her list, `vip_players`, and she gets the "New VIP" message. The `VIP players` tab shows them from the next Night on. If her list has no contact date for them 2 days later (`vip_contact_days`), the 11:00 run sends her one reminder.
 
 ### The VIP manager
 
-Some game studios give their biggest spenders a personal manager: a person at the studio who keeps in touch with them. At Zynga, the publisher of FarmVille and Words With Friends, VIP players get regular check-ins from personal account managers, who help with technical problems and keep detailed notes on the players' preferences ([The New York Times, as published by The Star](https://www.thestar.com.my/tech/tech-news/2026/01/22/the-secretive-vip-programmes-that-keep-gamers-spending)). The article gives the reason: keeping big spenders matters in mobile games, where about 90% of the revenue can come from fewer than 5% of the players.
+Some game studios give their biggest spenders a personal manager: a person at the studio who keeps in touch with them. At Zynga, the publisher of FarmVille and Words With Friends, VIP players get regular check-ins from personal account managers, who help with technical problems and keep detailed notes on the players' preferences ([The New York Times, as published by The Star](https://www.thestar.com.my/tech/tech-news/2026/01/22/the-secretive-vip-programmes-that-keep-gamers-spending)). One of the people who built Zynga's VIP programme gives the reason in the article: keeping big spenders is essential in mobile games, where roughly 90% of the revenue can come from less than 5% of the players.
 
 In the demo the automation decides who needs a person and when: it sends the task about a whale at risk, the "New VIP" message and the reminder, and it keeps her list in the `VIP players` tab. The contact itself happens outside the system: the manager writes its date into `Last contact`, and anything worth keeping into `Notes`. In the history of `make backfill` these dates are made up. She "contacts" each new VIP and each whale with a task 1 or 2 days later, and nobody is sent anything. The needs of the history's last day or two are still waiting for her, so the demo has an open task and a reminder to show.
 
@@ -423,7 +423,7 @@ The migration `db/migrations/0002_players.sql` adds two tables, `vip_players` an
 | Table | What it holds | Written by | Read by |
 |---|---|---|---|
 | `player_segments` | per day and player: stage, value, R, F and M scores, RFM group, churn risk | Night; `make backfill` for 30 days | Campaigns, the `VIP players` tab |
-| `player_messages` | campaign, `cycle_key`, channel (`push`, `none` for the control group, `telegram_demo` for a whale task), language, text, control or not, time | Campaigns, VIP level; `make backfill` | the 7-day limit, the evaluation, the daily summary |
+| `player_messages` | campaign, `cycle_key`, channel (`push`; `none` for the control group and for a congratulation to a player with pushes off; `telegram_demo` for a whale task), language, text, control or not, time | Campaigns, VIP level; `make backfill` | the 7-day limit, the evaluation, the daily summary |
 | `vip_history` | every level-up with its reward | VIP level; `make backfill` (without messages) | people, the demos |
 | `players.vip_level` | the current level | VIP level; `make backfill` | everything about VIP |
 | `vip_players` | the VIP manager's list: manager, on the list since, last contact, notes, when the reminder went out | VIP level (top level), Campaigns (whale task), Night (her edits), Daily results (reminders); `make backfill` | Night (the tab), Daily results (reminders) |
@@ -588,7 +588,7 @@ When a demo stops instead of running:
 
 `make demo-night-and-morning` does the morning's work for real: the campaigns of everyone whose 10:00 has come today, and one more daily summary in the team group.
 
-Where to look: the `VIP players` and `Campaign results` tabs of the sheet, the team group in Telegram, the list of runs in the n8n editor, and the journal (`make psql`, then `SELECT logged_at, workflow, entity_id, action, result FROM automation_log WHERE workflow LIKE 'players-%' ORDER BY id DESC LIMIT 20;`).
+Where to look: the `VIP players` and `Campaign results` tabs of the sheet (the `VIP players` tab changes only when the Night runs: at 03:00, or now with the command below), the team group in Telegram, the list of runs in the n8n editor, and the journal (`make psql`, then `SELECT logged_at, workflow, entity_id, action, result FROM automation_log WHERE workflow LIKE 'players-%' ORDER BY id DESC LIMIT 20;`).
 
 To run a scheduled workflow now: `docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=ckPlayersNightly`, or `ckPlayersPayChck`, `ckPlayersCampgns`, `ckPlayersDailyRs`. The command starts a second n8n inside the container, and its task broker needs a port of its own while the main n8n runs.
 

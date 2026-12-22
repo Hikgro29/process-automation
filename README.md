@@ -22,9 +22,9 @@ Google Sheets, Telegram and the Claude API.
   [docs/partners.md](docs/partners.md).
 - **Players module.** Every night each player gets a stage, a value, RFM scores and
   a churn risk. Win-back campaigns go out at 10:00 in each player's own time zone,
-  with a control group that measures whether they work; a whale who is leaving
-  becomes a task for the VIP manager instead of a push. After every payment a player
-  can reach a new VIP level and its reward. How it works:
+  with a control group that measures whether they work; a whale (a player who pays
+  a lot) who is leaving becomes a task for the VIP manager instead of a push. After
+  every payment a player can reach a new VIP level and its reward. How it works:
   [docs/players.md](docs/players.md).
 - The n8n workflows live in git as JSON files in `workflows/` and are deployed with
   one command.
